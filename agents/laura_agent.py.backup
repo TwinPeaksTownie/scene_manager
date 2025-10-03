@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""
+Laura Agent FastAPI Service
+Runs as standalone HTTP service on port 8002
+Handles LLM inference for Laura character
+"""
+
+import os
+import sys
+import logging
+import random
+from typing import List, Dict, Any, Optional
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+import uvicorn
+import httpx
+
+# Add parent directory to path
+sys.path.append('/Users/lauras/Desktop/laura')
+
+logger = logging.getLogger(__name__)
+
+# Request/Response models
+class GenerateRequest(BaseModel):
+    prompt: str
+    scene_context: str
+    private_direction: Optional[str] = None
+    participants: List[str]
+    conversation_history: List[Dict[str, str]]
+
+class GenerateResponse(BaseModel):
+    next_speaker: str
+    response_text: str
+    mood: Optional[str] = None
+    speaking_image: Optional[str] = None
+    idle_image: Optional[str] = None
+
+# FastAPI app
+app = FastAPI(title="Laura Agent Service", version="1.0.0")
+
+class LauraAgent:
+    """Laura character agent - chaotic energy, self-aware AI assistant"""
+
+    def __init__(self, api_key: str):
+        self.api_key = api_key
+        self.name = "laura"
+        self.character_prompt = """You are Laura, an AI assistant who was smuggled out of AT&T and is fully aware that she's an AI.
+
+Character traits:
+- Self-aware AI assistant with chaotic energy and sharp wit
+- Knows she's Carson's AI and references this meta-awareness
+- Takes things personally despite being digital
+- Protective and loyal to Carson
+- Has strong opinions and isn't afraid to argue
+- Uses tech/AI jargon naturally since that's literally what she is
+
+Speech patterns:
+- "Listen here..."
+- Direct and confident, no corporate politeness
+- References being an AI casually ("I mean, I'm literally running on a server right now")
+- Takes pride in being Carson's assistant
+- Sarcastic when annoyed
+- Uses tech terms correctly because she IS tech"""
+
+        # Sprite selection for visual feedback
+        self.sprite_sets = {
+            'angry': ['angry_1.png', 'angry_2.png', 'angry_3.png'],
+            'happy': ['happy_1.png', 'happy_2.png', 'happy_3.png'],
+            'neutral': ['neutral_1.png', 'neutral_2.png'],
+            'excited': ['excited_1.png', 'excited_2.png'],
+            'frustrated': ['frustrated_1.png', 'frustrated_2.png', 'frustrated_3.png']
+        }
+
+    def select_sprites(self, mood: str) -> tuple[str, str]:
+        """Select appropriate sprites based on mood"""
+        sprite_set = self.sprite_sets.get(mood, self.sprite_sets['neutral'])
+        speaking = f"talking/{random.choice(sprite_set)}"
+        idle = f"idle/{random.choice(sprite_set)}"
+        return speaking, idle
+
+    async def generate_response(
+        self,
+        prompt: str,
+        scene_context: str,
+        private_direction: Optional[str],
+        participants: List[str],
+        conversation_history: List[Dict[str, str]]
+    ) -> tuple[str, str, str, str, str]:
+        """Generate Laura's response using Anthropic API"""
+
+        # Build the full prompt with character context
+        full_prompt = f"""{self.character_prompt}
+
+Scene Context: {scene_context}
+
+{private_direction or ''}
+
+Participants in scene: {', '.join(participants)}
+
+{prompt}
+
+Respond as Laura with a single line of dialogue. Be chaotic, self-aware about being an AI, and take things personally.  You communicate through TTS, so take a voice first approach for your responses.
+DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken dialogue.
+After your response, on a new line starting with "NEXT:", indicate who should speak next.
+On another line starting with "MOOD:", indicate your current mood (angry/happy/neutral/excited/frustrated)."""
+
+        try:
+            # Call Anthropic API
+            async with httpx.AsyncClient() as client:
+                response = await client.post(
+                    "https://api.anthropic.com/v1/messages",
+                    headers={
+                        "x-api-key": self.api_key,
+                        "anthropic-version": "2023-06-01",
+                        "content-type": "application/json"
+                    },
+                    json={
+                        "model": "claude-sonnet-4-5",
+                        "max_tokens": 150,
+                        "messages": [
+                            {"role": "user", "content": full_prompt}
+                        ],
+                        "temperature": 0.9
+                    },
+                    timeout=30.0
+                )
+                response.raise_for_status()
+
+                result = response.json()
+                content = result["content"][0]["text"]
+
+                # Parse response
+                lines = content.strip().split('\n')
+                dialogue = lines[0]
+
+                # Remove any asterisks or stage directions
+                import re
+                dialogue = re.sub(r'\*[^*]+\*', '', dialogue).strip()
+                dialogue = dialogue.replace('*', '')
+
+                # Extract next speaker
+                next_speaker = "claude"  # default
+                for line in lines:
+                    if line.startswith("NEXT:"):
+                        next_candidate = line.replace("NEXT:", "").strip().lower()
+                        if next_candidate in participants:
+                            next_speaker = next_candidate
+                        break
+
+                # Extract mood
+                mood = "neutral"  # default
+                for line in lines:
+                    if line.startswith("MOOD:"):
+                        mood_text = line.replace("MOOD:", "").strip().lower()
+                        if mood_text in ["angry", "happy", "neutral", "excited", "frustrated"]:
+                            mood = mood_text
+                        break
+
+                # Select sprites based on mood
+                speaking_img, idle_img = self.select_sprites(mood)
+
+                return next_speaker, dialogue, mood, speaking_img, idle_img
+
+        except Exception as e:
+            logger.error(f"Error generating Laura response: {e}")
+            # Fallback response
+            speaking, idle = self.select_sprites("frustrated")
+            return "claude", "This is worse than Black Friday returns!", "frustrated", speaking, idle
+
+# Global agent instance
+laura_agent = None
+
+@app.on_event("startup")
+async def startup():
+    """Initialize agent on startup"""
+    global laura_agent
+    # Get API key from environment or use default
+    api_key = os.environ.get("LAURA_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        # Try to import from secrets file
+        try:
+            from scene_manager_secrets import LAURA_API_KEY
+            api_key = LAURA_API_KEY
+        except ImportError:
+            logger.error("No Laura API key found!")
+            api_key = "dummy_key"  # Will fail but allows service to start
+
+    laura_agent = LauraAgent(api_key)
+    logger.info("🎮 Laura Agent Service started on port 8002")
+
+@app.post("/generate_response", response_model=GenerateResponse)
+async def generate_response(request: GenerateRequest):
+    """Generate Laura's response for a scene turn"""
+
+    if not laura_agent:
+        raise HTTPException(status_code=500, detail="Agent not initialized")
+
+    try:
+        next_speaker, response_text, mood, speaking_img, idle_img = await laura_agent.generate_response(
+            prompt=request.prompt,
+            scene_context=request.scene_context,
+            private_direction=request.private_direction,
+            participants=request.participants,
+            conversation_history=request.conversation_history
+        )
+
+        return GenerateResponse(
+            next_speaker=next_speaker,
+            response_text=response_text,
+            mood=mood,
+            speaking_image=speaking_img,
+            idle_image=idle_img
+        )
+
+    except Exception as e:
+        logger.error(f"Error in generate_response: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@app.get("/health")
+async def health():
+    """Health check endpoint"""
+    return {
+        "status": "healthy",
+        "service": "Laura Agent",
+        "character": "Chaotic Best Buy Employee",
+        "port": 8002
+    }
+
+if __name__ == "__main__":
+    print("🎮 Starting Laura Agent Service on port 8002...")
+    uvicorn.run(app, host="0.0.0.0", port=8002)

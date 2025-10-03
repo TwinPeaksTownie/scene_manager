@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//Users/lauras/Desktop/laura/**)",
+      "Bash(source:*)",
+      "Bash(python:*)",
+      "Read(//Users/lauras/Downloads/**)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}

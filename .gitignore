@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.env
+.venv
+venv/
+scene_manager_secrets.py
+*.log
+.DS_Store
+scene_context/
+*.png
+*.jpg
+*.jpeg
