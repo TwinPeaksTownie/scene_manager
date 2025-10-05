@@ -16,5 +16,5 @@ COPY . .
 # Expose all service ports
 EXPOSE 7860 7861 7862 7863
 
-# Start all services
-CMD ["sh", "-c", "python scene_server.py & python gameboy_hub.py & python agents/claude_agent.py & python agents/laura_agent.py & wait"]
+# Start all services via app.py
+CMD ["python", "app.py"]
