@@ -10,8 +10,6 @@ import json
 import os
 import sys
 import time
-import subprocess
-import glob
 import hashlib
 from pathlib import Path
 from dataclasses import dataclass
@@ -25,6 +23,10 @@ from pydantic import BaseModel
 import uvicorn
 from contextlib import asynccontextmanager
 import httpx
+
+# Import agent classes directly
+from agents.claude_agent import ClaudeAgent
+from agents.laura_agent import LauraAgent
 
 # Configure logging - minimal output only
 logging.basicConfig(level=logging.WARNING, format='%(message)s')
@@ -189,12 +191,12 @@ class DialogueExchange:
 class TurnManager:
     """Turn orchestrator - embedded in scene_server"""
 
-    def __init__(self, director_api_key: str, agent_service_urls: Dict[str, str], max_turns: int = 8):
+    def __init__(self, director_api_key: str, agent_instances: Dict[str, Any], max_turns: int = 8):
         self.director = DirectorAgent()
-        self.agent_service_urls = agent_service_urls
+        self.agent_instances = agent_instances
         self.max_turns = max_turns
         self.topic = ""
-        self.participants = list(agent_service_urls.keys())
+        self.participants = list(agent_instances.keys())
         self.exchanges: Dict[int, DialogueExchange] = {}
         self.conversation_history: List[Dict[str, str]] = []
         self.scene_active = False
@@ -203,7 +205,7 @@ class TurnManager:
         self.last_distributed_turn = 0
         self.first_speaker = None
         self.scene_objective = None
-        logger.info(f"🎬 Turn Manager initialized with agents: {list(agent_service_urls.keys())}")
+        logger.info(f"🎬 Turn Manager initialized with agents: {list(agent_instances.keys())}")
 
     async def run_scene(self, topic: str, participants: Optional[List[str]] = None, intensity: str = "medium") -> bool:
         """Run a scene"""
@@ -253,9 +255,9 @@ class TurnManager:
 
         logger.info(f"\n--- TURN {turn}: {speaker} ---")
 
-        agent_url = self.agent_service_urls.get(speaker)
-        if not agent_url:
-            raise ValueError(f"Agent service URL for {speaker} not found")
+        agent_instance = self.agent_instances.get(speaker)
+        if not agent_instance:
+            raise ValueError(f"Agent instance for {speaker} not found")
 
         # Build visual context for Claude if Laura used a tool
         visual_context = None
@@ -274,37 +276,15 @@ class TurnManager:
                 effect = tool_descriptions.get(action, f"used {action} on your display")
                 visual_context = f"VISUAL CONTEXT: Laura just {effect}. React naturally."
 
-        prompt_payload = {
-            "prompt": self._build_prompt(),
-            "scene_context": f"Topic: {self.topic}\nObjective: {self.scene_objective}",
-            "private_direction": visual_context,
-            "participants": self.participants,
-            "conversation_history": self.conversation_history,
-            "turn": turn
-        }
-
         try:
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    f"{agent_url}/generate_response",
-                    json=prompt_payload,
-                    timeout=httpx.Timeout(30.0)
-                )
-                response.raise_for_status()
-                agent_response = response.json()
-
-            response_text = agent_response.get("response_text")
-            next_speaker = agent_response.get("next_speaker")
-            mood = agent_response.get("mood")
-            speaking_image = agent_response.get("speaking_image")
-            idle_image = agent_response.get("idle_image")
-            tool = agent_response.get("tool")
-            is_error = agent_response.get("error", False)
-
-            if is_error:
-                logger.error(f"❌ Agent returned error: {response_text}")
-                self.scene_active = False
-                self.stop_event.set()
+            # Call agent method directly
+            response_text, next_speaker, mood, speaking_image, idle_image, tool = await agent_instance.generate_response(
+                prompt=self._build_prompt(),
+                scene_context=f"Topic: {self.topic}\nObjective: {self.scene_objective}",
+                private_direction=visual_context,
+                participants=self.participants,
+                conversation_history=self.conversation_history
+            )
 
             if tool:
                 logger.info(f"✅ Generated with tool: {tool.get('action')}")
@@ -459,21 +439,15 @@ class SceneManager:
             if not claude_api_key or not laura_api_key or not director_api_key:
                 raise ValueError("Missing API keys")
 
-            # Get ports from environment
-            claude_port = os.getenv("CLAUDE_AGENT_PORT")
-            laura_port = os.getenv("LAURA_AGENT_PORT")
-
-            agent_service_urls = {
-                "claude": f"http://localhost:{claude_port}",
-                "laura": f"http://localhost:{laura_port}"
-            }
+            if not agent_instances:
+                raise ValueError("Agent instances not initialized")
 
             topic = scene_params.get("topic", "a friendly debate")
             max_turns = scene_params.get("max_turns", 6)
 
             self.orchestrator = TurnManager(
                 director_api_key=director_api_key,
-                agent_service_urls=agent_service_urls,
+                agent_instances=agent_instances,
                 max_turns=max_turns
             )
 
@@ -529,10 +503,27 @@ class SceneManager:
 
 scene_manager = SceneManager()
 
+# Global agent instances
+agent_instances = {}
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global agent_instances
     logger.info("🎭 Scene Server starting...")
+
+    # Initialize agent instances
+    claude_api_key = os.environ.get("CLAUDE_API_KEY")
+    laura_api_key = os.environ.get("LAURA_API_KEY")
+
+    if claude_api_key and laura_api_key:
+        agent_instances["claude"] = ClaudeAgent(api_key=claude_api_key)
+        agent_instances["laura"] = LauraAgent(api_key=laura_api_key)
+        logger.info("✅ Agent instances initialized")
+    else:
+        logger.warning("⚠️  Missing API keys - agents not initialized")
+
     yield
+
     logger.info("🎭 Scene Server shutting down...")
     if scene_manager.state != SceneState.IDLE:
         await scene_manager.stop_scene()
@@ -777,71 +768,24 @@ def health_check():
     print("====== /health endpoint was hit successfully! ======")
     return {"status": "ok"}
 
-def start_agent_service(name, command):
-    """Start an agent service in the background"""
-    logger.info(f"Starting {name}...")
-
-    env = os.environ.copy()
-    process = subprocess.Popen(
-        command,
-        shell=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        env=env
-    )
-
-    time.sleep(2)
-
-    if process.poll() is not None:
-        logger.error(f"❌ {name} failed to start!")
-        raise RuntimeError(f"{name} failed to start")
-
-    logger.info(f"✅ {name} started (PID: {process.pid})")
-    return process
-
 def main():
-    """Start agent services and then run FastAPI server"""
-    services = []
-
+    """Start FastAPI server"""
     try:
-        # Log API key presence
-        logger.info(f"CLAUDE_API_KEY present: {bool(os.environ.get('CLAUDE_API_KEY'))}")
-        logger.info(f"LAURA_API_KEY present: {bool(os.environ.get('LAURA_API_KEY'))}")
-
-        logger.info("🎭 Starting BattleBots AI Theater services...")
-
-        # Start agent services
-        services.append(start_agent_service(
-            "Claude Agent",
-            "python agents/claude_agent.py"
-        ))
-
-        services.append(start_agent_service(
-            "Laura Agent",
-            "python agents/laura_agent.py"
-        ))
-
-        # Start main FastAPI server
-        logger.info("Starting main FastAPI server on port 7860...")
         port = int(os.getenv("PORT", 7860))
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
-        print("🎭 BattleBots AI Theater (Consolidated App)")
+        print("🎭 BattleBots AI Theater (Simplified)")
         print(f"📍 Port: {port}")
-        print("✅ All scene logic embedded in app.py")
+        print("✅ Agents imported directly (no subprocesses)")
 
         uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)
 
     except KeyboardInterrupt:
-        logger.info("\n🛑 Shutting down services...")
-        for service in services:
-            service.terminate()
+        logger.info("\n🛑 Shutting down...")
         sys.exit(0)
     except Exception as e:
-        logger.error(f"Error starting services: {e}")
-        for service in services:
-            service.terminate()
+        logger.error(f"Error starting server: {e}")
         sys.exit(1)
 
 if __name__ == "__main__":
