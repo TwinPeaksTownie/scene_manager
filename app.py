@@ -19,9 +19,22 @@ def start_service(name, command, port):
         command,
         shell=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         universal_newlines=True
     )
+
+    # Give it a moment to fail if there's an import error
+    time.sleep(1)
+
+    # Check if process died immediately
+    if process.poll() is not None:
+        stdout, stderr = process.communicate()
+        logger.error(f"❌ {name} failed to start!")
+        logger.error(f"STDOUT: {stdout}")
+        logger.error(f"STDERR: {stderr}")
+        raise RuntimeError(f"{name} failed to start")
+
+    logger.info(f"✅ {name} started (PID: {process.pid})")
     return process
 
 def main():
@@ -37,21 +50,18 @@ def main():
             "python agents/claude_agent.py",
             8001
         ))
-        time.sleep(2)
 
         services.append(start_service(
             "Laura Agent",
             "python agents/laura_agent.py",
             8002
         ))
-        time.sleep(2)
 
         services.append(start_service(
             "Gameboy Hub",
             "python gameboy_hub.py",
             7861
         ))
-        time.sleep(2)
 
         # Start main scene server (this will be the primary service HuggingFace monitors)
         logger.info("Starting Scene Server on port 7860...")
