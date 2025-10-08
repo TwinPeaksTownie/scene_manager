@@ -420,7 +420,7 @@ async def websocket_proxy(websocket: WebSocket):
                 try:
                     while True:
                         data = await websocket.receive_text()
-                        logger.debug(f"Client→Hub: {data[:100]}...")
+                        logger.info(f"Client→Hub: {data[:100]}...")
                         await hub_ws.send(data)
                 except WebSocketDisconnect:
                     logger.info("Client disconnected")
@@ -432,7 +432,7 @@ async def websocket_proxy(websocket: WebSocket):
             async def forward_to_client():
                 try:
                     async for message in hub_ws:
-                        logger.debug(f"Hub→Client: {message[:100]}...")
+                        logger.info(f"Hub→Client: {message[:100]}...")
                         await websocket.send_text(message)
                     logger.info("Hub closed connection")
                 except Exception as e:
