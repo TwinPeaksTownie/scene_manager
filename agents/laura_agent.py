@@ -592,15 +592,16 @@ laura_agent = None
 async def startup():
     """Initialize agent on startup"""
     global laura_agent
-    # Get API key from environment or use default
-    api_key = os.environ.get("LAURA_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+    # Get API key from environment - MUST use separate key from Claude for ephemeral caching
+    api_key = os.environ.get("LAURA_API_KEY")
     if not api_key:
         # Try to import from secrets file
         try:
             from scene_manager_secrets import LAURA_API_KEY
             api_key = LAURA_API_KEY
         except ImportError:
-            logger.error("No Laura API key found!")
+            logger.error("❌ No LAURA_API_KEY found! Set in HuggingFace Secrets or environment.")
+            logger.error("⚠️  LAURA_API_KEY must be separate from CLAUDE_API_KEY for ephemeral caching")
             api_key = "dummy_key"  # Will fail but allows service to start
 
     laura_agent = LauraAgent(api_key)
