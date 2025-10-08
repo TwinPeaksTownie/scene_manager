@@ -57,6 +57,10 @@ def main():
         # Start agent services first
         logger.info("🎭 Starting BattleBots AI Theater services...")
 
+        # Set port environment variables for agents
+        os.environ["CLAUDE_AGENT_PORT"] = "8001"
+        os.environ["LAURA_AGENT_PORT"] = "8002"
+
         services.append(start_service(
             "Claude Agent",
             "python agents/claude_agent.py",
