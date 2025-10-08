@@ -29,6 +29,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Import secrets for API keys
+import os
 try:
     from .scene_manager_secrets import CLAUDE_API_KEY, LAURA_API_KEY, DIRECTOR_API_KEY
     logger.info(f"✅ Loaded API keys from scene_manager_secrets.py")
@@ -41,11 +42,14 @@ except ImportError:
         DIRECTOR_API_KEY = scene_manager_secrets.DIRECTOR_API_KEY
         logger.info(f"✅ Loaded API keys from scene_manager_secrets.py")
     except ImportError:
-        # Fallback if secrets file doesn't exist
-        CLAUDE_API_KEY = None
-        LAURA_API_KEY = None
-        DIRECTOR_API_KEY = None
-        logger.warning("scene_manager_secrets.py not found - API keys must be provided in requests")
+        # Fallback to environment variables (HuggingFace Secrets)
+        CLAUDE_API_KEY = os.environ.get("CLAUDE_API_KEY")
+        LAURA_API_KEY = os.environ.get("LAURA_API_KEY")
+        DIRECTOR_API_KEY = os.environ.get("DIRECTOR_API_KEY") or os.environ.get("ANTHROPIC_API_KEY")
+        if CLAUDE_API_KEY and LAURA_API_KEY:
+            logger.info(f"✅ Loaded API keys from environment variables")
+        else:
+            logger.warning("⚠️  Missing API keys in environment - scene start will fail")
 
 class SceneState(Enum):
     IDLE = "idle"
