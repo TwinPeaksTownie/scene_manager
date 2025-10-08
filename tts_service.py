@@ -10,7 +10,7 @@ import hashlib
 from pathlib import Path
 
 # Voice configuration
-ELEVENLABS_API_KEY = "sk_71deb8ef98e4c08b3cfc8911970e381472a67099a184681f"
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY")
 
 VOICE_IDS = {
     "laura": "qEwI395unGwWV1dn3Y65",
