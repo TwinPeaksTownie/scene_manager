@@ -289,6 +289,12 @@ app = FastAPI(title="Scene Server", version="3.0.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/agents", StaticFiles(directory="agents"), name="agents")
 
+# Mount /tmp/audio for TTS files (HuggingFace has read-only /app filesystem)
+import os
+tmp_audio_dir = "/tmp/audio"
+os.makedirs(tmp_audio_dir, exist_ok=True)
+app.mount("/tmp/audio", StaticFiles(directory=tmp_audio_dir), name="audio")
+
 # Request models
 class StartSceneRequest(BaseModel):
     topic: str = "general conversation"
