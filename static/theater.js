@@ -328,13 +328,31 @@ async function playElevenLabsAudio(text, speaker, turn) {
                 console.error('Audio playback error:', e);
                 state.currentAudio = null;
                 state.claude.audioPulse = 0;
-                resolve(); // Still resolve to prevent blocking
+
+                // Send playback_complete on error
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    state.ws.send(JSON.stringify({
+                        type: 'playback_complete',
+                        turn: turn
+                    }));
+                    console.log(`Sent playback_complete for turn ${turn} (audio error)`);
+                }
+                resolve();
             };
 
             audio.play().catch(e => {
                 console.error('Failed to play audio:', e);
                 state.currentAudio = null;
                 state.claude.audioPulse = 0;
+
+                // Send playback_complete on play failure
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    state.ws.send(JSON.stringify({
+                        type: 'playback_complete',
+                        turn: turn
+                    }));
+                    console.log(`Sent playback_complete for turn ${turn} (play failed)`);
+                }
                 resolve();
             });
         });
