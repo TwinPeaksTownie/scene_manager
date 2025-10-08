@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""
+BattleBots AI Theater - HuggingFace Spaces Entry Point
+Starts all required services for the multi-agent conversation system
+"""
+
+import subprocess
+import time
+import sys
+import logging
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+def start_service(name, command, port):
+    """Start a service in the background"""
+    logger.info(f"Starting {name} on port {port}...")
+    process = subprocess.Popen(
+        command,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        universal_newlines=True
+    )
+    return process
+
+def main():
+    """Start all services required for the theater"""
+    services = []
+
+    try:
+        # Start agent services first
+        logger.info("🎭 Starting BattleBots AI Theater services...")
+
+        services.append(start_service(
+            "Claude Agent",
+            "python agents/claude_agent.py",
+            8001
+        ))
+        time.sleep(2)
+
+        services.append(start_service(
+            "Laura Agent",
+            "python agents/laura_agent.py",
+            8002
+        ))
+        time.sleep(2)
+
+        services.append(start_service(
+            "Gameboy Hub",
+            "python gameboy_hub.py",
+            7861
+        ))
+        time.sleep(2)
+
+        # Start main scene server (this will be the primary service HuggingFace monitors)
+        logger.info("Starting Scene Server on port 7860...")
+        subprocess.run(["python", "scene_server.py"], check=True)
+
+    except KeyboardInterrupt:
+        logger.info("\n🛑 Shutting down services...")
+        for service in services:
+            service.terminate()
+        sys.exit(0)
+    except Exception as e:
+        logger.error(f"Error starting services: {e}")
+        for service in services:
+            service.terminate()
+        sys.exit(1)
+
+if __name__ == "__main__":
+    main()
