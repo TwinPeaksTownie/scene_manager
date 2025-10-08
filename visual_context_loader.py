@@ -29,8 +29,8 @@ class VisualContextLoader:
         else:
             self.context_dir = Path(__file__).parent / "scene_context"
 
-        # Also check Downloads for recent setup photos
-        self.downloads_dir = Path("/Users/lauras/Downloads")
+        # Also check /tmp for recent uploads (HuggingFace compatible)
+        self.downloads_dir = Path("/tmp")
 
         self.loaded_images = {}
         self.image_descriptions = {}

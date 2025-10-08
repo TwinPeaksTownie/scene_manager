@@ -18,7 +18,8 @@ class SceneContextLoader:
 
     def __init__(self):
         """Initialize the context loader"""
-        self.base_path = Path("/Users/lauras/Desktop/laura")
+        # Use current working directory or parent directory as base
+        self.base_path = Path.cwd()
 
         # Track loaded context
         self.relationship_dynamics = {}

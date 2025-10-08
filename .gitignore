@@ -11,9 +11,6 @@ scene_manager_secrets.py
 *.log
 .DS_Store
 scene_context/
-*.png
-*.jpg
-*.jpeg
 *.mp3
 static/audio/
 archive_test_files/

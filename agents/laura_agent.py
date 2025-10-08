@@ -10,14 +10,16 @@ import sys
 import logging
 import random
 import asyncio
+import base64
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import uvicorn
 import httpx
 
-# Add parent directory to path
-sys.path.append('/Users/lauras/Desktop/laura')
+# Add parent directory to path for imports
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Configure logging
 logging.basicConfig(
@@ -109,6 +111,10 @@ Tool usage philosophy (fuck_with_claude):
             'frustrated': ['pout01.png', 'pout02.png', 'exhausted02.png', 'suspicious01.png']
         }
 
+        # Load sprite config and galleries for ephemeral caching
+        self.sprite_config = self._load_sprite_config()
+        self.sprite_galleries = self._load_sprite_galleries()
+
         # Tool definitions with caching
         self.tools = [
             {
@@ -174,6 +180,49 @@ Tool usage philosophy (fuck_with_claude):
                 "cache_control": {"type": "ephemeral"}  # Cache tools
             }
         ]
+
+    def _load_sprite_config(self) -> Dict[str, Any]:
+        """Load sprite configuration from JSON file"""
+        import json
+        agent_dir = Path(__file__).parent
+        sprite_config_file = agent_dir / "laura_agent_data" / "system" / "sprite_config.json"
+        try:
+            with open(sprite_config_file, 'r') as f:
+                config = json.load(f)
+                logger.info(f"✅ Loaded sprite config from {sprite_config_file}")
+                return config
+        except Exception as e:
+            logger.error(f"Failed to load sprite config: {e}")
+            return {"sprite_galleries": {}, "sprite_instructions": ""}
+
+    def _load_sprite_galleries(self) -> Dict[str, str]:
+        """Load and optimize sprite gallery images for ephemeral caching"""
+        galleries = {}
+
+        # Get path to sprites directory
+        agent_dir = Path(__file__).parent
+        sprites_dir = agent_dir / "laura_agent_data" / "sprites"
+
+        # Import optimizer
+        from image_optimizer import ImageOptimizer
+
+        # Load both sprite galleries
+        for gallery_name in ["talking_images.png", "idle_images.png"]:
+            gallery_path = sprites_dir / gallery_name
+            if gallery_path.exists():
+                try:
+                    # Optimize and encode to base64 (target ~1568 tokens)
+                    galleries[gallery_name] = ImageOptimizer.optimize_and_encode(
+                        gallery_path,
+                        target_size=1568
+                    )
+                    logger.info(f"✅ Loaded and optimized {gallery_name} for Laura's sprite selection")
+                except Exception as e:
+                    logger.error(f"Failed to load gallery {gallery_path}: {e}")
+            else:
+                logger.warning(f"❌ Sprite gallery {gallery_path} not found")
+
+        return galleries
 
     def select_sprites(self, mood: str) -> tuple[str, str]:
         """Select appropriate sprites based on mood"""
@@ -340,7 +389,43 @@ DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken d
                 })
 
         logger.info(f"📝 Converted {len(conversation_history)} history entries to {len(api_history)} API messages")
-        current_messages = api_history + [{"role": "user", "content": full_prompt}]
+
+        # Build user message with sprite galleries (EPHEMERAL CACHED) and prompt (DYNAMIC)
+        final_content = []
+
+        # Add sprite galleries first (CACHED with ephemeral)
+        if "talking_images.png" in self.sprite_galleries:
+            # Add sprite selection instructions
+            sprite_instructions = self.sprite_config.get("sprite_instructions", "Select appropriate sprites from the galleries.")
+            final_content.append({
+                "type": "text",
+                "text": f"=== SPRITE SELECTION ===\n{sprite_instructions}"
+            })
+            final_content.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": self.sprite_galleries["talking_images.png"]
+                }
+            })
+            final_content.append({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": self.sprite_galleries["idle_images.png"]
+                },
+                "cache_control": {"type": "ephemeral"}  # Cache up to and including sprite galleries
+            })
+
+        # Add the actual prompt (NOT CACHED - dynamic per request)
+        final_content.append({
+            "type": "text",
+            "text": full_prompt
+        })
+
+        current_messages = api_history + [{"role": "user", "content": final_content}]
         accumulated_text = []
         all_tool_uses = []  # Collect tool uses from all iterations
         loop_count = 0

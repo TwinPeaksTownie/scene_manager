@@ -14,8 +14,8 @@ from pydantic import BaseModel
 import uvicorn
 import httpx
 
-# Add parent directory to path
-sys.path.append('/Users/lauras/Desktop/laura')
+# Add parent directory to path for imports
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 logger = logging.getLogger(__name__)
 
