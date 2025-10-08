@@ -389,11 +389,18 @@ async def health_check():
 @app.get("/api/tts")
 async def get_tts_audio(text: str, speaker: str):
     """Generate or retrieve cached TTS audio using ElevenLabs"""
+    import os
+    api_key = os.getenv("ELEVENLABS_API_KEY")
+    logger.info(f"🔊 TTS request for {speaker}: '{text[:50]}...' (API key present: {bool(api_key)})")
+
     try:
         audio_url = await generate_tts(text, speaker)
+        logger.info(f"✅ TTS generated: {audio_url}")
         return {"audio_url": audio_url}
     except Exception as e:
-        logger.error(f"TTS generation failed: {e}")
+        logger.error(f"❌ TTS generation failed: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.websocket("/ws")
