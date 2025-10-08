@@ -286,9 +286,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Scene Server", version="3.0.0", lifespan=lifespan)
 
-# Mount static files for web interface
-app.mount("/static", StaticFiles(directory="static"), name="static")
-app.mount("/agents", StaticFiles(directory="agents"), name="agents")
+# Mount static files for web interface (use absolute paths for Docker)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+app.mount("/agents", StaticFiles(directory=os.path.join(BASE_DIR, "agents")), name="agents")
 
 # Mount /tmp/audio for TTS files (HuggingFace has read-only /app filesystem)
 import os
@@ -321,7 +322,8 @@ class DialoguePayload(BaseModel):
 @app.get("/")
 async def root():
     """Serve the web interface"""
-    return FileResponse("static/index.html")
+    static_path = os.path.join(os.path.dirname(__file__), "static", "index.html")
+    return FileResponse(static_path)
 
 @app.post("/scene/start")
 async def start_scene_endpoint(request: StartSceneRequest):
