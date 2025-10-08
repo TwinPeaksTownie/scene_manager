@@ -241,27 +241,25 @@ async function handleDialogue(message) {
     const dialogueBox = document.getElementById(`${speaker}-dialogue`);
     dialogueBox.textContent = text;
 
-    // Load and display Laura's images if this is her turn
+    // Load and display Laura's images if this is her turn (non-blocking)
     if (speaker === 'laura') {
         if (message.speaking_image) {
-            try {
-                const talkingImg = await loadLauraImage(message.speaking_image);
-                state.laura.talkingImage = talkingImg;
-                state.laura.currentImage = talkingImg;
+            loadLauraImage(message.speaking_image).then(img => {
+                state.laura.talkingImage = img;
+                state.laura.currentImage = img;
                 console.log('Loaded talking image:', message.speaking_image);
-            } catch (e) {
+            }).catch(e => {
                 console.error('Failed to load talking image:', e);
-            }
+            });
         }
 
         if (message.idle_image) {
-            try {
-                const idleImg = await loadLauraImage(message.idle_image);
-                state.laura.idleImage = idleImg;
+            loadLauraImage(message.idle_image).then(img => {
+                state.laura.idleImage = img;
                 console.log('Loaded idle image:', message.idle_image);
-            } catch (e) {
+            }).catch(e => {
                 console.error('Failed to load idle image:', e);
-            }
+            });
         }
     }
 
