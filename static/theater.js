@@ -3,8 +3,8 @@
 
 // Configuration
 const CONFIG = {
-    wsUrl: `ws://${window.location.hostname}:${window.location.port || 7860}/ws`,  // WebSocket proxied through scene_server
-    apiUrl: `http://${window.location.hostname}:${window.location.port || 7860}`,  // HTTP to scene_server
+    wsUrl: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`,  // WebSocket proxied through scene_server
+    apiUrl: `${window.location.protocol}//${window.location.host}`,  // HTTP to scene_server
     fps: 24,
     claude: {
         color: '#c04015',
