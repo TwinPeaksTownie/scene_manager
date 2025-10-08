@@ -19,19 +19,8 @@ from contextlib import asynccontextmanager
 import websockets
 
 # Import the enhanced orchestrator and agents
-# Delayed imports to prevent startup blocking
-TurnManager = None
-generate_tts = None
-
-def lazy_imports():
-    """Import heavy dependencies only when needed"""
-    global TurnManager, generate_tts
-    if TurnManager is None:
-        from turn_manager import TurnManager as TM
-        TurnManager = TM
-    if generate_tts is None:
-        from tts_service import generate_tts as gt
-        generate_tts = gt
+from turn_manager import TurnManager
+from tts_service import generate_tts
 
 # Configure logging - simple format for readability
 logging.basicConfig(
