@@ -278,7 +278,7 @@ class TurnManager:
 
         try:
             # Call agent method directly
-            response_text, next_speaker, mood, speaking_image, idle_image, tool = await agent_instance.generate_response(
+            response = await agent_instance.generate_response(
                 prompt=self._build_prompt(),
                 scene_context=f"Topic: {self.topic}\nObjective: {self.scene_objective}",
                 private_direction=visual_context,
@@ -286,25 +286,26 @@ class TurnManager:
                 conversation_history=self.conversation_history
             )
 
+            tool = getattr(response, 'tool', None)
             if tool:
                 logger.info(f"✅ Generated with tool: {tool.get('action')}")
             else:
-                logger.info(f"✅ Generated: {response_text[:80]}...")
+                logger.info(f"✅ Generated: {response.response_text[:80]}...")
 
             exchange = DialogueExchange(
                 turn_number=turn,
                 speaker=speaker,
-                text=response_text,
-                next_speaker=next_speaker,
+                text=response.response_text,
+                next_speaker=response.next_speaker,
                 generated_at=time.time(),
-                mood=mood,
-                speaking_image=speaking_image,
-                idle_image=idle_image,
+                mood=response.mood,
+                speaking_image=response.speaking_image,
+                idle_image=response.idle_image,
                 tool=tool
             )
 
             self.exchanges[turn] = exchange
-            self.conversation_history.append({"role": "assistant", "content": response_text})
+            self.conversation_history.append({"role": "assistant", "content": response.response_text})
 
             # Cascade: trigger next turn generation
             next_turn = turn + 1
@@ -509,22 +510,37 @@ agent_instances = {}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global agent_instances
-    logger.info("🎭 Scene Server starting...")
+    print("=" * 60)
+    print("🎭 BATTLEBOTS AI THEATER - STARTUP")
+    print("=" * 60)
 
     # Initialize agent instances
     claude_api_key = os.environ.get("CLAUDE_API_KEY")
     laura_api_key = os.environ.get("LAURA_API_KEY")
 
+    print(f"✓ CLAUDE_API_KEY present: {bool(claude_api_key)}")
+    print(f"✓ LAURA_API_KEY present: {bool(laura_api_key)}")
+
     if claude_api_key and laura_api_key:
+        print("→ Initializing Claude agent...")
         agent_instances["claude"] = ClaudeAgent(api_key=claude_api_key)
+        print("  ✓ Claude agent ready")
+
+        print("→ Initializing Laura agent...")
         agent_instances["laura"] = LauraAgent(api_key=laura_api_key)
-        logger.info("✅ Agent instances initialized")
+        print("  ✓ Laura agent ready")
+
+        print("=" * 60)
+        print("✅ ALL SYSTEMS READY")
+        print("=" * 60)
     else:
-        logger.warning("⚠️  Missing API keys - agents not initialized")
+        print("=" * 60)
+        print("❌ STARTUP FAILED - Missing API keys")
+        print("=" * 60)
 
     yield
 
-    logger.info("🎭 Scene Server shutting down...")
+    print("🛑 Scene Server shutting down...")
     if scene_manager.state != SceneState.IDLE:
         await scene_manager.stop_scene()
 
@@ -775,9 +791,11 @@ def main():
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
-        print("🎭 BattleBots AI Theater (Simplified)")
-        print(f"📍 Port: {port}")
-        print("✅ Agents imported directly (no subprocesses)")
+        print("\n")
+        print("🎭 BattleBots AI Theater (Direct Import Architecture)")
+        print(f"📍 Binding to 0.0.0.0:{port}")
+        print("✅ No subprocesses - agents are Python classes")
+        print("\n")
 
         uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)
 
