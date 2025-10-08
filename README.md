@@ -7,6 +7,7 @@ sdk: docker
 app_port: 7860
 pinned: false
 license: mit
+tags: [consolidated-v1]
 ---
 
 # BattleBots AI Theater
