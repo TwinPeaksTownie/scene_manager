@@ -48,6 +48,15 @@ def main():
     services = []
 
     try:
+        # Clear old logs to prevent storage limit exceeded
+        import glob
+        for log_file in glob.glob("/tmp/*.log"):
+            try:
+                os.remove(log_file)
+                logger.info(f"Removed old log: {log_file}")
+            except:
+                pass
+
         # Log API key presence for debugging
         claude_key = os.environ.get("CLAUDE_API_KEY")
         laura_key = os.environ.get("LAURA_API_KEY")
