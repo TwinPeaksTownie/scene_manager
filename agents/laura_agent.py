@@ -648,8 +648,7 @@ async def health():
     """Health check endpoint"""
     return {
         "status": "healthy",
-        "character": "laura",
-        "port": int(os.getenv("LAURA_AGENT_PORT", "0"))
+        "character": "laura"
     }
 
 if __name__ == "__main__":

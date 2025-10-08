@@ -266,8 +266,7 @@ async def health():
     return {
         "status": "healthy",
         "service": "Claude Agent",
-        "character": "Aristocratic AI",
-        "port": int(os.getenv("CLAUDE_AGENT_PORT", "0"))
+        "character": "Aristocratic AI"
     }
 
 if __name__ == "__main__":
