@@ -435,7 +435,11 @@ async def websocket_proxy(websocket: WebSocket):
     except Exception as e:
         logger.error(f"WebSocket proxy error: {e}")
     finally:
-        await websocket.close()
+        # Only close if not already closed
+        try:
+            await websocket.close()
+        except RuntimeError:
+            pass  # Already closed
 
 if __name__ == "__main__":
     import os
