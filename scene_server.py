@@ -101,66 +101,17 @@ class SceneManager:
             intensity = scene_params.get("intensity", "medium")
             max_turns = scene_params.get("max_turns", 6)
 
-            # Launch agent services as subprocesses
+            # Agent services are already running (started by app.py)
+            # Just configure URLs to connect to them
             agent_service_urls = {}
-
             if "claude" in participants:
-                logger.info("Starting Claude agent service on port 8001...")
-                # Set API key in environment for subprocess
-                import os
-                os.environ["CLAUDE_API_KEY"] = claude_api_key
-
-                # Launch Claude agent service
-                import subprocess
-                self.claude_process = subprocess.Popen(
-                    ["python", "scene_manager/agents/claude_agent_service.py"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE
-                )
                 agent_service_urls["claude"] = "http://localhost:8001"
-
-                # Wait for service to be ready
-                import httpx
-                import asyncio
-                for _ in range(10):  # Try for 5 seconds
-                    try:
-                        async with httpx.AsyncClient() as client:
-                            response = await client.get("http://localhost:8001/health")
-                            if response.status_code == 200:
-                                logger.info("✅ Claude agent service is ready")
-                                break
-                    except:
-                        await asyncio.sleep(0.5)
-
+                logger.info("Using Claude agent service at http://localhost:8001")
             if "laura" in participants:
-                logger.info("Starting Laura agent service on port 8002...")
-                # Set API key in environment for subprocess
-                import os
-                os.environ["LAURA_API_KEY"] = laura_api_key
-
-                # Launch Laura agent service
-                import subprocess
-                self.laura_process = subprocess.Popen(
-                    ["python", "scene_manager/agents/laura_agent_service.py"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE
-                )
                 agent_service_urls["laura"] = "http://localhost:8002"
+                logger.info("Using Laura agent service at http://localhost:8002")
 
-                # Wait for service to be ready
-                import httpx
-                import asyncio
-                for _ in range(10):  # Try for 5 seconds
-                    try:
-                        async with httpx.AsyncClient() as client:
-                            response = await client.get("http://localhost:8002/health")
-                            if response.status_code == 200:
-                                logger.info("✅ Laura agent service is ready")
-                                break
-                    except:
-                        await asyncio.sleep(0.5)
-
-            logger.info(f"Agent services running: {list(agent_service_urls.keys())}")
+            logger.info(f"Agent services configured: {list(agent_service_urls.keys())}")
 
             # Create turn manager with Director-first architecture
             self.orchestrator = TurnManager(
@@ -210,26 +161,8 @@ class SceneManager:
             if self.orchestrator:
                 await self.orchestrator.stop()
 
-            # Terminate agent service subprocesses
-            if hasattr(self, 'claude_process') and self.claude_process:
-                logger.info("Terminating Claude agent service...")
-                self.claude_process.terminate()
-                try:
-                    self.claude_process.wait(timeout=5)
-                except:
-                    self.claude_process.kill()
-                self.claude_process = None
-
-            if hasattr(self, 'laura_process') and self.laura_process:
-                logger.info("Terminating Laura agent service...")
-                self.laura_process.terminate()
-                try:
-                    self.laura_process.wait(timeout=5)
-                except:
-                    self.laura_process.kill()
-                self.laura_process = None
-
-            # Clear loaded agents
+            # Agent services remain running (managed by app.py)
+            # Just clear the orchestrator reference
             self.loaded_agents = {}
 
             self.state = SceneState.IDLE
