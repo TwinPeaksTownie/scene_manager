@@ -540,7 +540,13 @@ app = FastAPI(title="Scene Server", version="4.0.0", lifespan=lifespan)
 
 # Mount static files
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
+static_dir = os.path.join(BASE_DIR, "static")
+logger.info(f"📁 BASE_DIR: {BASE_DIR}")
+logger.info(f"📁 Static dir: {static_dir}")
+logger.info(f"📁 Static dir exists: {os.path.exists(static_dir)}")
+if os.path.exists(static_dir):
+    logger.info(f"📁 Static files: {os.listdir(static_dir)}")
+app.mount("/static", StaticFiles(directory=static_dir), name="static")
 app.mount("/agents", StaticFiles(directory=os.path.join(BASE_DIR, "agents")), name="agents")
 app.mount("/tmp/audio", StaticFiles(directory=str(AUDIO_DIR)), name="audio")
 
