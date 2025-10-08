@@ -207,18 +207,23 @@ function connectWebSocket() {
 function handleWebSocketMessage(message) {
     console.log('WS Message:', message);
 
-    switch (message.type) {
-        case 'dialogue':
-            handleDialogue(message);
-            break;
-        case 'star_manipulation':
-            handleStarManipulation(message);
-            break;
-        case 'conversation_reset':
-            resetScene();
-            break;
-        default:
-            console.log('Unknown message type:', message.type);
+    try {
+        switch (message.type) {
+            case 'dialogue':
+                handleDialogue(message);
+                break;
+            case 'star_manipulation':
+                handleStarManipulation(message);
+                break;
+            case 'conversation_reset':
+                resetScene();
+                break;
+            default:
+                console.log('Unknown message type:', message.type);
+        }
+    } catch (e) {
+        console.error('Error handling WebSocket message:', e);
+        console.error('Message was:', message);
     }
 }
 
