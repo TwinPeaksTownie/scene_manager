@@ -14,8 +14,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy all application code
 COPY . .
 
-# Expose all service ports
-EXPOSE 7860 7861 7862 7863
+# Expose primary port (gameboy_hub merged into scene_server)
+EXPOSE 7860
 
 # Start all services via app.py
 CMD ["python", "app.py"]
