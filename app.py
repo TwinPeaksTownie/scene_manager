@@ -460,8 +460,8 @@ class SceneManager:
                 raise ValueError("Missing API keys")
 
             # Get ports from environment
-            claude_port = os.getenv("CLAUDE_AGENT_PORT", "8001")
-            laura_port = os.getenv("LAURA_AGENT_PORT", "8002")
+            claude_port = os.getenv("CLAUDE_AGENT_PORT")
+            laura_port = os.getenv("LAURA_AGENT_PORT")
 
             agent_service_urls = {
                 "claude": f"http://localhost:{claude_port}",
@@ -785,19 +785,15 @@ def start_agent_service(name, command, port):
     process = subprocess.Popen(
         command,
         shell=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        universal_newlines=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         env=env
     )
 
-    time.sleep(1)
+    time.sleep(2)
 
     if process.poll() is not None:
-        stdout, stderr = process.communicate()
         logger.error(f"❌ {name} failed to start!")
-        logger.error(f"STDOUT: {stdout}")
-        logger.error(f"STDERR: {stderr}")
         raise RuntimeError(f"{name} failed to start")
 
     logger.info(f"✅ {name} started (PID: {process.pid})")
@@ -813,10 +809,6 @@ def main():
         logger.info(f"LAURA_API_KEY present: {bool(os.environ.get('LAURA_API_KEY'))}")
 
         logger.info("🎭 Starting BattleBots AI Theater services...")
-
-        # Set agent port environment variables
-        os.environ["CLAUDE_AGENT_PORT"] = "8001"
-        os.environ["LAURA_AGENT_PORT"] = "8002"
 
         # Start agent services
         # services.append(start_agent_service(

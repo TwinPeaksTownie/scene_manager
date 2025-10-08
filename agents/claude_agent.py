@@ -267,13 +267,13 @@ async def health():
         "status": "healthy",
         "service": "Claude Agent",
         "character": "Aristocratic AI",
-        "port": 8001
+        "port": int(os.getenv("CLAUDE_AGENT_PORT", "0"))
     }
 
 if __name__ == "__main__":
     import os
     import logging
-    port = int(os.getenv("CLAUDE_AGENT_PORT", 7862))  # HF: 7862, local: 8001
+    port = int(os.getenv("CLAUDE_AGENT_PORT"))
 
     # Suppress verbose logging
     logging.getLogger("httpx").setLevel(logging.WARNING)
