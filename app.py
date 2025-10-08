@@ -26,9 +26,10 @@ import uvicorn
 from contextlib import asynccontextmanager
 import httpx
 
-# Configure logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+# Configure logging - minimal output only
+logging.basicConfig(level=logging.WARNING, format='%(message)s')
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 # Import secrets for API keys
 try:
@@ -540,13 +541,7 @@ app = FastAPI(title="Scene Server", version="4.0.0", lifespan=lifespan)
 
 # Mount static files
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-static_dir = os.path.join(BASE_DIR, "static")
-logger.info(f"📁 BASE_DIR: {BASE_DIR}")
-logger.info(f"📁 Static dir: {static_dir}")
-logger.info(f"📁 Static dir exists: {os.path.exists(static_dir)}")
-if os.path.exists(static_dir):
-    logger.info(f"📁 Static files: {os.listdir(static_dir)}")
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+app.mount("/static", StaticFiles(directory=os.path.join(BASE_DIR, "static")), name="static")
 app.mount("/agents", StaticFiles(directory=os.path.join(BASE_DIR, "agents")), name="agents")
 app.mount("/tmp/audio", StaticFiles(directory=str(AUDIO_DIR)), name="audio")
 
@@ -816,13 +811,6 @@ def main():
     services = []
 
     try:
-        # Clear old logs
-        for log_file in glob.glob("/tmp/*.log"):
-            try:
-                os.remove(log_file)
-            except:
-                pass
-
         # Log API key presence
         logger.info(f"CLAUDE_API_KEY present: {bool(os.environ.get('CLAUDE_API_KEY'))}")
         logger.info(f"LAURA_API_KEY present: {bool(os.environ.get('LAURA_API_KEY'))}")
