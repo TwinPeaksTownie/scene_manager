@@ -24,9 +24,8 @@ import uvicorn
 from contextlib import asynccontextmanager
 import httpx
 
-# Import agent classes directly
-from agents.claude_agent import ClaudeAgent
-from agents.laura_agent import LauraAgent
+# Import agent classes from library (not FastAPI services)
+from agent_lib import ClaudeAgent, LauraAgent
 
 # Configure logging - minimal output only
 logging.basicConfig(level=logging.WARNING, format='%(message)s')
