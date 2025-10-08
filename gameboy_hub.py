@@ -120,13 +120,14 @@ async def websocket_endpoint(websocket: WebSocket):
             del connections[speaker]
 
         # Auto-stop scene when web_client disconnects (browser refresh)
-        if speaker == "web_client":
-            async with httpx.AsyncClient() as client:
-                try:
-                    await client.post("http://localhost:7860/scene/stop")
-                    logger.info("🛑 Auto-stopped scene due to browser disconnect")
-                except Exception as e:
-                    logger.debug(f"Scene stop failed (may not be running): {e}")
+        # DISABLED: Scene should continue even if browser disconnects
+        # if speaker == "web_client":
+        #     async with httpx.AsyncClient() as client:
+        #         try:
+        #             await client.post("http://localhost:7860/scene/stop")
+        #             logger.info("🛑 Auto-stopped scene due to browser disconnect")
+        #         except Exception as e:
+        #             logger.debug(f"Scene stop failed (may not be running): {e}")
 
 
 @app.post("/api/dialogue/distribute_single")
