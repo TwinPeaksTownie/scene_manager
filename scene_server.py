@@ -9,12 +9,13 @@ import logging
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import uvicorn
 from contextlib import asynccontextmanager
+import websockets
 
 # Import the enhanced orchestrator and agents
 from turn_manager import TurnManager
@@ -451,6 +452,44 @@ async def get_tts_audio(text: str, speaker: str):
     except Exception as e:
         logger.error(f"TTS generation failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+@app.websocket("/ws")
+async def websocket_proxy(websocket: WebSocket):
+    """
+    WebSocket proxy to gameboy_hub
+    HuggingFace only exposes port 7860, so we proxy WebSocket connections to gameboy_hub on localhost:7861
+    """
+    await websocket.accept()
+    logger.info("WebSocket client connected, proxying to gameboy_hub on localhost:7861")
+
+    try:
+        # Connect to gameboy_hub
+        async with websockets.connect("ws://localhost:7861/ws") as hub_ws:
+            # Create bidirectional proxy
+            async def forward_to_hub():
+                try:
+                    while True:
+                        data = await websocket.receive_text()
+                        await hub_ws.send(data)
+                except WebSocketDisconnect:
+                    logger.info("Client disconnected")
+                except Exception as e:
+                    logger.error(f"Error forwarding to hub: {e}")
+
+            async def forward_to_client():
+                try:
+                    async for message in hub_ws:
+                        await websocket.send_text(message)
+                except Exception as e:
+                    logger.error(f"Error forwarding to client: {e}")
+
+            # Run both directions concurrently
+            await asyncio.gather(forward_to_hub(), forward_to_client())
+
+    except Exception as e:
+        logger.error(f"WebSocket proxy error: {e}")
+    finally:
+        await websocket.close()
 
 if __name__ == "__main__":
     import os

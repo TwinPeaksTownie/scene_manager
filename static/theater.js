@@ -3,8 +3,8 @@
 
 // Configuration
 const CONFIG = {
-    wsUrl: `ws://${window.location.hostname}:7861/ws`,  // WebSocket to gameboy_hub
-    apiUrl: `http://${window.location.hostname}:7860`,  // HTTP to scene_server
+    wsUrl: `ws://${window.location.hostname}:${window.location.port || 7860}/ws`,  // WebSocket proxied through scene_server
+    apiUrl: `http://${window.location.hostname}:${window.location.port || 7860}`,  // HTTP to scene_server
     fps: 24,
     claude: {
         color: '#c04015',
