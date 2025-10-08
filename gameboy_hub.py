@@ -4,10 +4,12 @@ Standalone Gameboy WebSocket Hub
 Minimal communication bridge for scene manager demo
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import logging
-from typing import Dict, Set, Optional, Any
+from typing import Dict, Set, Optional, Any, List
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 import uvicorn
@@ -33,8 +35,9 @@ ip_to_speaker = {
 active_scene_callback = None
 
 # Store tools with timing info, keyed by turn number
-# Structure: {turn: {"tool": tool_data, "timing": "start"/"end"}}
-pending_tools: Dict[int, Dict[str, Any]] = {}
+# Structure: {turn: [{"tool": tool_data, "timing": "start"/"end"}, ...]}
+# Multiple tools can be queued per turn
+pending_tools: Dict[int, List[Dict[str, Any]]] = {}
 
 
 class DialoguePayload(BaseModel):
@@ -84,18 +87,27 @@ async def websocket_endpoint(websocket: WebSocket):
                 turn = message.get("turn")
                 logger.info(f"🔔 Playback complete from {speaker}: Turn {turn}")
 
-                # Execute any pending "end" timing tools for this turn (only if from Laura)
-                if speaker == "laura" and turn in pending_tools:
-                    tool_data = pending_tools.pop(turn)
-                    if tool_data["timing"] == "end":
-                        logger.info(f"🔧 Executing end-timing tool for turn {turn}: {tool_data['tool'].get('action')}")
-                        await execute_tool(tool_data["tool"])
+                # Execute any pending "end" timing tools for this turn
+                if turn in pending_tools:
+                    tools_for_turn = pending_tools[turn]
+                    end_tools = [t for t in tools_for_turn if t["timing"] == "end"]
+
+                    if end_tools:
+                        tool_names = [t['tool'].get('action') for t in end_tools]
+                        logger.info(f"⭐ LAURA TURN {turn}: Using tools {tool_names} (end timing)")
+                        for tool_data in end_tools:
+                            await execute_tool(tool_data["tool"])
+
+                        # Remove executed tools from pending list
+                        pending_tools[turn] = [t for t in tools_for_turn if t["timing"] != "end"]
+                        if not pending_tools[turn]:
+                            pending_tools.pop(turn)
 
                 # Forward to scene_server webhook
                 async with httpx.AsyncClient() as client:
                     try:
                         await client.post(
-                            "http://localhost:8787/playback_complete",
+                            "http://localhost:7860/playback_complete",
                             json={"turn": turn, "from_device": speaker}
                         )
                         logger.info(f"✅ Forwarded playback_complete to scene_server")
@@ -107,11 +119,23 @@ async def websocket_endpoint(websocket: WebSocket):
         if speaker and speaker in connections:
             del connections[speaker]
 
+        # Auto-stop scene when web_client disconnects (browser refresh)
+        if speaker == "web_client":
+            async with httpx.AsyncClient() as client:
+                try:
+                    await client.post("http://localhost:7860/scene/stop")
+                    logger.info("🛑 Auto-stopped scene due to browser disconnect")
+                except Exception as e:
+                    logger.debug(f"Scene stop failed (may not be running): {e}")
+
 
 @app.post("/api/dialogue/distribute_single")
 async def distribute_dialogue(payload: DialoguePayload):
     """
-    Receive dialogue from turn_manager and send to appropriate device
+    Receive dialogue from turn_manager and broadcast to all connected devices
+
+    For web demo: Broadcast to all connected clients
+    For hardware: Send to specific device by speaker name
 
     For is_first=True: Send immediately and device plays
     For is_first=False: Send immediately, then send play_signal 0.2s later
@@ -121,12 +145,6 @@ async def distribute_dialogue(payload: DialoguePayload):
     - "end" timing: Execute when Laura's playback_complete arrives (after she finishes)
     """
     speaker = payload.speaker
-
-    if speaker not in connections:
-        logger.error(f"❌ Device {speaker} not connected")
-        return {"status": "error", "message": f"Device {speaker} not connected"}
-
-    ws = connections[speaker]
 
     # Build message for device
     message = {
@@ -145,9 +163,19 @@ async def distribute_dialogue(payload: DialoguePayload):
     if payload.idle_image:
         message["idle_image"] = payload.idle_image
 
-    # Send dialogue to device
-    await ws.send_text(json.dumps(message))
-    logger.info(f"📤 Sent turn {payload.turn} to {speaker} (is_first={payload.is_first})")
+    # For web demo: broadcast to ALL connected clients
+    # For hardware: send to specific device
+    sent_count = 0
+    if connections:
+        for device_name, ws in connections.items():
+            try:
+                await ws.send_text(json.dumps(message))
+                sent_count += 1
+                logger.info(f"📤 Sent turn {payload.turn} to {device_name} (is_first={payload.is_first})")
+            except Exception as e:
+                logger.error(f"Failed to send to {device_name}: {e}")
+    else:
+        logger.warning(f"⚠️ No devices connected to receive turn {payload.turn}")
 
     # Handle tool if present (only Laura has tools)
     if payload.tool and speaker == "laura" and payload.tool.get("action"):
@@ -155,32 +183,64 @@ async def distribute_dialogue(payload: DialoguePayload):
         timing = tool.get("timing", "end")
 
         # Store tool with timing info for execution at correct moment
-        pending_tools[payload.turn] = {
+        if payload.turn not in pending_tools:
+            pending_tools[payload.turn] = []
+
+        pending_tools[payload.turn].append({
             "tool": tool,
             "timing": timing
-        }
-        logger.info(f"🔧 Stored {timing}-timing tool for turn {payload.turn}: {tool.get('action')}")
+        })
+        logger.info(f"🔧 Queued {timing}-timing tool for turn {payload.turn}: {tool.get('action')} ({len(pending_tools[payload.turn])} total)")
+
+    # For Turn 1 with "start" timing tools, execute immediately (no play signal needed)
+    if payload.is_first and payload.turn in pending_tools:
+        tools_for_turn = pending_tools[payload.turn]
+        start_tools = [t for t in tools_for_turn if t["timing"] == "start"]
+
+        if start_tools:
+            tool_names = [t['tool'].get('action') for t in start_tools]
+            logger.info(f"⭐ LAURA TURN {payload.turn}: Using tools {tool_names} (start timing, Turn 1)")
+            for tool_data in start_tools:
+                await execute_tool(tool_data["tool"])
+
+            # Remove executed tools from pending list
+            pending_tools[payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
+            if not pending_tools[payload.turn]:
+                pending_tools.pop(payload.turn)
 
     # For non-first turns, send play signal after 0.2s delay
-    if not payload.is_first:
+    # For web demo, we don't need play signals (speech happens automatically)
+    # This is kept for hardware gameboy compatibility
+    if not payload.is_first and connections:
         async def send_play_signal():
             await asyncio.sleep(0.1)
-            if speaker in connections:  # Check still connected
-                await connections[speaker].send_text(json.dumps({"type": "play", "turn": payload.turn}))
-                logger.info(f"▶️  Sent play_signal to {speaker} for turn {payload.turn}")
+            # Broadcast play signal to all connected devices
+            for device_name, ws in connections.items():
+                try:
+                    await ws.send_text(json.dumps({"type": "play", "turn": payload.turn}))
+                    logger.info(f"▶️  Sent play_signal to {device_name} for turn {payload.turn}")
+                except Exception as e:
+                    logger.error(f"Failed to send play signal to {device_name}: {e}")
 
-                # If this is Laura and she has a "start" timing tool, execute it now
-                if speaker == "laura" and payload.turn in pending_tools:
-                    tool_data = pending_tools[payload.turn]
-                    if tool_data["timing"] == "start":
-                        logger.info(f"🔧 Executing start-timing tool for turn {payload.turn}: {tool_data['tool'].get('action')}")
+            # If there are "start" timing tools for this turn, execute them now
+            if payload.turn in pending_tools:
+                tools_for_turn = pending_tools[payload.turn]
+                start_tools = [t for t in tools_for_turn if t["timing"] == "start"]
+
+                if start_tools:
+                    tool_names = [t['tool'].get('action') for t in start_tools]
+                    logger.info(f"⭐ LAURA TURN {payload.turn}: Using tools {tool_names} (start timing)")
+                    for tool_data in start_tools:
                         await execute_tool(tool_data["tool"])
-                        # Remove from pending since it's executed
+
+                    # Remove executed tools from pending list
+                    pending_tools[payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
+                    if not pending_tools[payload.turn]:
                         pending_tools.pop(payload.turn)
 
         asyncio.create_task(send_play_signal())
 
-    return {"status": "ok", "device": speaker, "turn": payload.turn}
+    return {"status": "ok", "devices_sent": sent_count, "turn": payload.turn}
 
 
 @app.get("/health")
@@ -208,7 +268,7 @@ async def scene_status():
     """Scene status - proxies to scene_server"""
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.get("http://localhost:8787/scene/status")
+            response = await client.get("http://localhost:7860/scene/status")
             return response.json()
         except Exception as e:
             logger.error(f"Error getting scene status: {e}")
@@ -220,7 +280,7 @@ async def scene_start(request: dict):
     """Start scene - proxies to scene_server"""
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.post("http://localhost:8787/scene/start", json=request)
+            response = await client.post("http://localhost:7860/scene/start", json=request)
             return response.json()
         except Exception as e:
             logger.error(f"Error starting scene: {e}")
@@ -233,7 +293,7 @@ async def scene_stop():
     # Stop the scene on scene_server
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.post("http://localhost:8787/scene/stop")
+            response = await client.post("http://localhost:7860/scene/stop")
             result = response.json()
         except Exception as e:
             logger.error(f"Error stopping scene: {e}")
@@ -260,7 +320,7 @@ async def scene_continue(request: dict):
     """Continue scene - proxies to scene_server"""
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.post("http://localhost:8787/scene/continue", json=request)
+            response = await client.post("http://localhost:7860/scene/continue", json=request)
             return response.json()
         except Exception as e:
             logger.error(f"Error continuing scene: {e}")
@@ -328,6 +388,7 @@ async def queue_tool(request: dict):
     """
     Queue a tool for execution at a specific turn
     Called by Laura's agent during tool use loop
+    Supports multiple tools per turn
     """
     turn = request.get("turn")
     action = request.get("action")
@@ -337,22 +398,27 @@ async def queue_tool(request: dict):
     if not turn or not action:
         return {"status": "error", "message": "Missing turn or action"}
 
-    # Store tool in pending_tools for execution at correct moment
-    pending_tools[turn] = {
+    # Initialize list if this is first tool for this turn
+    if turn not in pending_tools:
+        pending_tools[turn] = []
+
+    # Add tool to the list for this turn
+    pending_tools[turn].append({
         "tool": {
             "action": action,
             "parameters": parameters
         },
         "timing": timing
-    }
+    })
 
-    logger.info(f"🔧 Queued tool for turn {turn}: {action} with '{timing}' timing")
+    logger.info(f"🔧 Queued tool for turn {turn}: {action} with '{timing}' timing ({len(pending_tools[turn])} total)")
     return {
         "status": "ok",
         "turn": turn,
         "action": action,
         "timing": timing,
-        "message": f"Tool '{action}' queued for turn {turn} with '{timing}' timing"
+        "tool_count": len(pending_tools[turn]),
+        "message": f"Tool '{action}' queued for turn {turn} with '{timing}' timing ({len(pending_tools[turn])} tools total)"
     }
 
 
@@ -401,16 +467,27 @@ async def execute_tool(tool: Dict[str, Any]):
     parameters = tool.get("parameters", {})
 
     # All actions are Claude star manipulations
+    # Send to both hardware gameboy and web client
+    message = {
+        "type": "star_manipulation",
+        "action": action,
+        "parameters": parameters
+    }
+
+    devices_sent = []
     if "claude" in connections:
-        message = {
-            "type": "star_manipulation",
-            "action": action,
-            "parameters": parameters
-        }
         await connections["claude"].send_text(json.dumps(message))
-        logger.info(f"⭐ Sent {action} to Claude's star")
+        devices_sent.append("claude_gameboy")
+
+    if "web_client" in connections:
+        await connections["web_client"].send_text(json.dumps(message))
+        devices_sent.append("web_client")
+
+    if devices_sent:
+        params_str = f" (params: {parameters})" if parameters else ""
+        logger.info(f"   ✅ Star manipulation '{action}'{params_str} → {', '.join(devices_sent)}")
     else:
-        logger.warning("⚠️ Claude not connected for tool execution")
+        logger.warning(f"   ❌ Star manipulation '{action}' FAILED - No devices connected")
 
 
 def set_scene_callback(callback):
@@ -426,5 +503,9 @@ if __name__ == "__main__":
     import os
     port = int(os.getenv("HUB_PORT", 7861))  # HF: 7861, local: 1025
 
+    # Suppress verbose logging
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+
     print(f"🎮 Starting Gameboy Hub on port {port}...")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)

@@ -10,12 +10,15 @@ from typing import Dict, Any, Optional, List
 from enum import Enum
 
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import uvicorn
 from contextlib import asynccontextmanager
 
 # Import the enhanced orchestrator and agents
 from turn_manager import TurnManager
+from tts_service import generate_tts
 
 # Configure logging - simple format for readability
 logging.basicConfig(
@@ -241,7 +244,8 @@ class SceneManager:
 
     async def continue_scene(self, additional_turns: int = 6) -> Dict[str, Any]:
         """
-        Continue a stopped scene with additional turns
+        Continue a finished scene with additional turns
+        Works with TurnManager's event-driven architecture
 
         Args:
             additional_turns: Number of additional turns to add
@@ -250,149 +254,59 @@ class SceneManager:
             Status dict
         """
         try:
-            if self.state == SceneState.IDLE:
-                # Check if we have a recently stopped scene we can continue
-                if not self.orchestrator or not self.loaded_agents:
-                    return {
-                        "status": "error",
-                        "message": "No scene to continue. Please start a new scene."
-                    }
-
-                logger.info(f"🔄 Continuing stopped scene with {additional_turns} more turns")
-
-                # Reactivate the scene
-                self.state = SceneState.ACTIVE
-
-                # Increase max turns in the orchestrator
-                if hasattr(self.orchestrator, 'max_turns'):
-                    old_max = self.orchestrator.max_turns
-                    self.orchestrator.max_turns = old_max + additional_turns
-                    logger.info(f"📈 Increased max turns from {old_max} to {self.orchestrator.max_turns}")
-
-                # Reactivate the orchestrator if it was stopped
-                if hasattr(self.orchestrator, 'orchestration_active'):
-                    if not self.orchestrator.orchestration_active:
-                        logger.info("🔄 Reactivating stopped orchestrator")
-                        self.orchestrator.orchestration_active = True
-                        self.orchestrator.stop_event.clear()
-
-                # USE REAL STATE instead of guessing
-                scene_state = self.orchestrator.scene_state
-                last_completed = scene_state["last_completed_turn"]
-                last_distributed = scene_state["last_distributed_turn"]
-                last_generated = scene_state["last_generated_turn"]
-
-                logger.info(f"📊 Scene state: completed={last_completed}, distributed={last_distributed}, generated={last_generated}")
-
-                # Determine what we need to generate/distribute
-                next_turn = last_completed + 1
-                participants = list(self.orchestrator.agents.keys())
-
-                # Find next speaker based on the last completed turn
-                if last_completed in self.orchestrator.exchanges:
-                    last_exchange = self.orchestrator.exchanges[last_completed]
-                    if len(participants) == 2:
-                        # For 2-speaker, who plays next turn depends on parity
-                        next_speaker = "claude" if next_turn % 2 == 1 else "laura"
-                    else:
-                        next_speaker = last_exchange.next_speaker
-                else:
-                    next_speaker = "claude" if next_turn % 2 == 1 else "laura"
-
-                logger.info(f"🎬 Continuing from completed turn {last_completed}, next is turn {next_turn} by {next_speaker}")
-
-                # Only generate if not already generated
-                if next_turn > last_generated:
-                    asyncio.create_task(
-                        self.orchestrator.generate_and_distribute_turn(
-                            turn=next_turn,
-                            speaker=next_speaker
-                        )
-                    )
-
-                    # Also prepare N+2
-                    other_speaker = [p for p in participants if p != next_speaker][0]
-                    asyncio.create_task(
-                        self.orchestrator.generate_and_distribute_turn(
-                            turn=next_turn + 1,
-                            speaker=other_speaker
-                        )
-                    )
-
-                return {
-                    "status": "continued",
-                    "message": f"Scene continued with {additional_turns} additional turns",
-                    "scene_state": {
-                        "last_completed_turn": last_completed,
-                        "last_distributed_turn": last_distributed,
-                        "last_generated_turn": last_generated,
-                        "next_turn": next_turn,
-                        "next_speaker": next_speaker
-                    },
-                    "new_max_turns": self.orchestrator.max_turns
-                }
-
-            elif self.state == SceneState.ACTIVE:
-                # Scene is already active, extend max turns and trigger next generation
-                if hasattr(self.orchestrator, 'max_turns'):
-                    old_max = self.orchestrator.max_turns
-                    self.orchestrator.max_turns = old_max + additional_turns
-                    logger.info(f"📈 Extended active scene from {old_max} to {self.orchestrator.max_turns} turns")
-
-                    # Find the last completed turn and trigger next generation
-                    last_turn = len(self.orchestrator.exchanges)
-                    if last_turn >= old_max:
-                        # We were stopped at max turns, restart orchestration
-                        logger.info(f"🎬 Scene was stopped at turn {last_turn}, restarting orchestration")
-
-                        # Reactivate the orchestrator if it was stopped
-                        if hasattr(self.orchestrator, 'orchestration_active'):
-                            if not self.orchestrator.orchestration_active:
-                                logger.info("🔄 Reactivating stopped orchestrator")
-                                self.orchestrator.orchestration_active = True
-                                self.orchestrator.stop_event.clear()
-
-                        # Directly generate the next turn
-                        participants = list(self.orchestrator.agents.keys())
-                        if last_turn in self.orchestrator.exchanges:
-                            last_exchange = self.orchestrator.exchanges[last_turn]
-                            # Simple alternation for 2-speaker scenes
-                            if len(participants) == 2:
-                                next_speaker = [p for p in participants if p != last_exchange.speaker][0]
-                            else:
-                                next_speaker = last_exchange.next_speaker
-                        else:
-                            next_speaker = "claude" if last_turn % 2 == 0 else "laura"
-
-                        logger.info(f"🎬 Extending scene, generating turns {last_turn + 1} and {last_turn + 2}")
-                        # Generate BOTH N+1 and N+2 to maintain the pattern
-                        asyncio.create_task(
-                            self.orchestrator.generate_and_distribute_turn(
-                                turn=last_turn + 1,
-                                speaker=next_speaker
-                            )
-                        )
-
-                        # Also generate N+2 immediately
-                        other_speaker = [p for p in participants if p != next_speaker][0]
-                        asyncio.create_task(
-                            self.orchestrator.generate_and_distribute_turn(
-                                turn=last_turn + 2,
-                                speaker=other_speaker
-                            )
-                        )
-
-                return {
-                    "status": "extended",
-                    "message": f"Active scene extended by {additional_turns} turns",
-                    "new_max_turns": self.orchestrator.max_turns,
-                    "continuing_from": last_turn if 'last_turn' in locals() else None
-                }
-            else:
+            # Check if we have a scene to continue
+            if not self.orchestrator:
                 return {
                     "status": "error",
-                    "message": f"Cannot continue scene in state: {self.state.value}"
+                    "message": "No scene to continue. Please start a new scene."
                 }
+
+            # Get current state
+            last_completed = self.orchestrator.last_completed_turn
+            last_distributed = self.orchestrator.last_distributed_turn
+            old_max = self.orchestrator.max_turns
+
+            # Check if scene is truly finished (reached max_turns)
+            # Don't just check scene_active - it might be in transition
+            if last_completed < old_max:
+                return {
+                    "status": "error",
+                    "message": f"Scene is still running. Completed {last_completed}/{old_max} turns. Wait for it to finish."
+                }
+
+            logger.info(f"🔄 Continuing scene from turn {last_completed} with {additional_turns} more turns")
+            logger.info(f"📊 Current state: completed={last_completed}, distributed={last_distributed}, max={old_max}")
+
+            # Extend max_turns
+            self.orchestrator.max_turns = old_max + additional_turns
+            logger.info(f"📈 Extended max_turns from {old_max} to {self.orchestrator.max_turns}")
+
+            # Reactivate the scene
+            self.orchestrator.scene_active = True
+            self.orchestrator.stop_event.clear()
+            self.state = SceneState.ACTIVE
+
+            # Trigger continuation by generating and distributing the next turn
+            next_turn = last_completed + 1
+
+            # Generate next turn if not already generated (MUST AWAIT)
+            if next_turn not in self.orchestrator.exchanges:
+                logger.info(f"🎬 Generating turn {next_turn} to continue scene")
+                await self.orchestrator._generate_turn(next_turn)
+                logger.info(f"✅ Turn {next_turn} generated")
+
+            # Now distribute it via handle_playback_complete
+            # This will also restart the N+2 buffering cascade
+            logger.info(f"🔄 Distributing turn {next_turn} and restarting cascade")
+            await self.orchestrator.handle_playback_complete(last_completed)
+
+            return {
+                "status": "continued",
+                "message": f"Scene continued with {additional_turns} additional turns",
+                "last_completed_turn": last_completed,
+                "next_turn": next_turn,
+                "new_max_turns": self.orchestrator.max_turns
+            }
 
         except Exception as e:
             logger.error(f"Error continuing scene: {e}")
@@ -408,7 +322,14 @@ class SceneManager:
 
         if self.state == SceneState.ACTIVE and self.orchestrator:
             orchestrator_status = self.orchestrator.get_status()
-            return {**base_status, **orchestrator_status}
+            combined_status = {**base_status, **orchestrator_status}
+
+            # Override state to "finished" if scene is complete
+            if (orchestrator_status.get("turns_completed", 0) >= orchestrator_status.get("max_turns", float('inf'))
+                and not orchestrator_status.get("active", True)):
+                combined_status["state"] = "finished"
+
+            return combined_status
 
         return base_status
 
@@ -426,6 +347,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Scene Server", version="3.0.0", lifespan=lifespan)
 
+# Mount static files for web interface
+app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/agents", StaticFiles(directory="agents"), name="agents")
+
 # Request models
 class StartSceneRequest(BaseModel):
     topic: str = "general conversation"
@@ -437,6 +362,11 @@ class StartSceneRequest(BaseModel):
     director_api_key: Optional[str] = None
 
 # API Endpoints
+@app.get("/")
+async def root():
+    """Serve the web interface"""
+    return FileResponse("static/index.html")
+
 @app.post("/scene/start")
 async def start_scene_endpoint(request: StartSceneRequest):
     """Start a new enhanced scene with director and character context"""
@@ -511,9 +441,24 @@ async def health_check():
         }
     }
 
+
+@app.get("/api/tts")
+async def get_tts_audio(text: str, speaker: str):
+    """Generate or retrieve cached TTS audio using ElevenLabs"""
+    try:
+        audio_url = await generate_tts(text, speaker)
+        return {"audio_url": audio_url}
+    except Exception as e:
+        logger.error(f"TTS generation failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 if __name__ == "__main__":
     import os
     port = int(os.getenv("PORT", 7860))  # HF default or 8787 local
+
+    # Suppress verbose logging
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
 
     print("🎭 Starting Scene Server (Director-First Architecture) - DEMO")
     print(f"📍 API will be available at http://localhost:{port}")
@@ -521,4 +466,4 @@ if __name__ == "__main__":
     print("💾 Character caching: Enabled")
     print("\nReady for scene orchestration...")
 
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)

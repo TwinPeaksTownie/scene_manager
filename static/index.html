@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BattleBots AI Theater</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Copernicus&display=swap');
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: #1a1a1a;
+            color: #fff;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 20px;
+            text-align: center;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 2em;
+        }
+
+        .subtitle {
+            opacity: 0.9;
+            margin-top: 5px;
+        }
+
+        .display-container {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            flex: 1;
+        }
+
+        .character-windows {
+            display: flex;
+            height: 60%;
+        }
+
+        .character-column {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .agent-label {
+            background: rgba(0,0,0,0.7);
+            padding: 8px 15px;
+            text-align: center;
+            font-weight: bold;
+        }
+
+        #claude-label {
+            font-family: 'Copernicus', serif;
+            font-size: 1.2em;
+        }
+
+        .display-half {
+            flex: 1;
+            position: relative;
+            background: #000;
+            overflow: hidden;
+        }
+
+        .display-half canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .dialogue-section {
+            height: 40%;
+            background: #1a1a1a;
+            border-top: 3px solid #444;
+            display: flex;
+            gap: 2px;
+        }
+
+        .dialogue-box {
+            flex: 1;
+            background: rgba(0,0,0,0.9);
+            padding: 20px;
+            border-radius: 0;
+            overflow-y: auto;
+            display: none;
+            color: #fff;
+            font-size: 1.1em;
+            line-height: 1.5;
+            border-left: 1px solid #333;
+        }
+
+        .dialogue-box:first-child {
+            border-left: none;
+        }
+
+        .dialogue-box.active {
+            display: block;
+        }
+
+        .dialogue-speaker {
+            font-weight: bold;
+            margin-bottom: 10px;
+            opacity: 0.7;
+            font-size: 0.9em;
+        }
+
+        .controls {
+            background: #2a2a2a;
+            padding: 20px;
+            border-top: 2px solid #444;
+        }
+
+        .form-row {
+            display: flex;
+            gap: 15px;
+            margin-bottom: 15px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+
+        .form-group.flex-1 {
+            flex: 1;
+            min-width: 200px;
+        }
+
+        label {
+            font-weight: bold;
+            font-size: 0.9em;
+        }
+
+        input[type="text"],
+        input[type="number"],
+        select {
+            padding: 10px;
+            border: 1px solid #444;
+            background: #333;
+            color: #fff;
+            border-radius: 5px;
+            font-size: 1em;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 5px;
+            font-size: 1em;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        button:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .btn-start {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+
+        .btn-continue {
+            background: linear-gradient(135deg, #3498db 0%, #2980b9 100%);
+            color: white;
+        }
+
+        .btn-stop {
+            background: #e74c3c;
+            color: white;
+        }
+
+        .btn-reset {
+            background: #95a5a6;
+            color: white;
+        }
+
+        .btn-status {
+            background: #3498db;
+            color: white;
+        }
+
+        .btn-unlock-audio {
+            background: linear-gradient(135deg, #f39c12 0%, #e67e22 100%);
+            color: white;
+            font-size: 1.1em;
+        }
+
+        .btn-tool {
+            background: linear-gradient(135deg, #e74c3c 0%, #c0392b 100%);
+            color: white;
+            font-size: 1.1em;
+            padding: 15px 30px;
+        }
+
+        .status-indicator {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 5px;
+        }
+
+        .status-indicator.connected {
+            background: #2ecc71;
+        }
+
+        .status-indicator.disconnected {
+            background: #e74c3c;
+        }
+
+        .status-text {
+            font-size: 0.9em;
+            opacity: 0.8;
+        }
+
+        #status-message {
+            margin-top: 10px;
+            padding: 10px;
+            border-radius: 5px;
+            display: none;
+        }
+
+        #status-message.show {
+            display: block;
+        }
+
+        #status-message.error {
+            background: rgba(231, 76, 60, 0.2);
+            border: 1px solid #e74c3c;
+        }
+
+        #status-message.success {
+            background: rgba(46, 204, 113, 0.2);
+            border: 1px solid #2ecc71;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>🎭 BattleBots AI Theater</h1>
+        <p class="subtitle">Multi-Agent AI Improv with Visual Effects</p>
+    </header>
+
+    <div class="display-container">
+        <div class="character-windows">
+            <div class="character-column">
+                <div class="agent-label" id="claude-label">
+                    <span class="status-indicator" id="claude-status"></span>
+                    Claude
+                </div>
+                <div class="display-half">
+                    <canvas id="claude-canvas"></canvas>
+                </div>
+            </div>
+
+            <div class="character-column">
+                <div class="agent-label">
+                    <span class="status-indicator" id="laura-status"></span>
+                    LAURA
+                </div>
+                <div class="display-half">
+                    <canvas id="laura-canvas"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <div class="dialogue-section">
+            <div class="dialogue-box" id="claude-dialogue"></div>
+            <div class="dialogue-box" id="laura-dialogue"></div>
+        </div>
+    </div>
+
+    <div class="controls">
+        <div class="form-row">
+            <div class="form-group flex-1">
+                <label for="topic">Scene Topic:</label>
+                <input type="text" id="topic" placeholder="e.g., Claude stole Laura's micro napping pad" value="Claude is being pretentious about his new AI capabilities">
+            </div>
+
+            <div class="form-group">
+                <label for="intensity">Intensity:</label>
+                <select id="intensity">
+                    <option value="low">Low</option>
+                    <option value="medium" selected>Medium</option>
+                    <option value="high">High</option>
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label for="max_turns">Max Turns:</label>
+                <input type="number" id="max_turns" min="2" max="20" value="6">
+            </div>
+        </div>
+
+        <div class="form-row">
+            <div class="button-group">
+                <button class="btn-unlock-audio" id="unlock-audio-btn" onclick="unlockAudio()">🔊 Enable Audio</button>
+                <button class="btn-start" id="start-btn" onclick="startScene()" disabled>Start Scene</button>
+                <button class="btn-continue" id="continue-btn" onclick="continueScene()">Continue Scene</button>
+                <button class="btn-stop" id="stop-btn" onclick="stopScene()" disabled>Stop Scene</button>
+                <button class="btn-reset" id="reset-btn" onclick="resetScene()">Reset</button>
+                <button class="btn-status" onclick="checkStatus()">Check Status</button>
+            </div>
+
+            <div class="status-text">
+                WebSocket: <span class="status-indicator" id="ws-status"></span>
+                <span id="ws-text">Connecting...</span>
+            </div>
+
+            <!-- Manual Tool Control - inline -->
+            <div style="display: flex; gap: 15px; align-items: center; margin-left: 30px; border-left: 2px solid #444; padding-left: 20px;">
+                <div style="display: flex; flex-direction: column; gap: 5px;">
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="shrink" checked> Shrink
+                    </label>
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="spin_out"> Spin Out
+                    </label>
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="drill"> Drill
+                    </label>
+                </div>
+                <div style="display: flex; flex-direction: column; gap: 5px;">
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="color"> Color
+                        <input type="text" id="color-input" value="#c04015" style="width: 70px; margin-left: 5px; padding: 2px 5px;">
+                    </label>
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="opacity"> Opacity
+                        <input type="number" id="opacity-input" min="0" max="1" step="0.1" value="0.5" style="width: 50px; margin-left: 5px; padding: 2px 5px;">
+                    </label>
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="googly_eyes"> Googly Eyes
+                        <select id="googly-eyes-input" style="width: 60px; margin-left: 5px; padding: 2px 5px;">
+                            <option value="true">On</option>
+                            <option value="false">Off</option>
+                        </select>
+                    </label>
+                    <label style="font-size: 0.85em; font-weight: normal; white-space: nowrap;">
+                        <input type="radio" name="tool-action" value="corner_trap"> Corner Trap
+                    </label>
+                </div>
+                <button class="btn-tool" onclick="manualToolTrigger()" style="padding: 10px 20px; font-size: 1em;">F!(C)%</button>
+            </div>
+        </div>
+
+        <div id="status-message"></div>
+    </div>
+
+    <script src="/static/theater.js"></script>
+</body>
+</html>

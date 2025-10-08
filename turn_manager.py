@@ -6,6 +6,7 @@ Only manages turn flow, agents handle their own context
 
 import asyncio
 import logging
+import os
 import time
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional
@@ -225,6 +226,16 @@ class TurnManager:
                 speaking_image = agent_response.get("speaking_image") # Assuming agent can return image
                 idle_image = agent_response.get("idle_image") # Assuming agent can return image
                 tool = agent_response.get("tool")  # Laura's tool data
+                is_error = agent_response.get("error", False)  # Check for error flag
+
+            # Check if this is an error response
+            if is_error:
+                logger.error(f"❌ Agent returned error response: {response_text}")
+                logger.error(f"⛔ Stopping scene due to API error")
+                self.scene_active = False
+                self.stop_event.set()
+                # Still distribute this error message so the character can TTS it
+                # Then the scene will stop after this turn completes
 
             if tool:
                 logger.info(f"✅ Generated with tool: {tool.get('action')} ({tool.get('timing')})")
@@ -326,7 +337,9 @@ class TurnManager:
             is_first: Whether this starts playback immediately
         """
         try:
-            hub_url = "http://localhost:1025/api/dialogue/distribute_single"
+            # Use HUB_PORT environment variable or default to 7861
+            hub_port = os.getenv("HUB_PORT", "7861")
+            hub_url = f"http://localhost:{hub_port}/api/dialogue/distribute_single"
 
             payload = {
                 "speaker": exchange.speaker,

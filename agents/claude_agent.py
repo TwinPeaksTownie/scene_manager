@@ -33,6 +33,7 @@ class GenerateResponse(BaseModel):
     mood: Optional[str] = None
     speaking_image: Optional[str] = None
     idle_image: Optional[str] = None
+    error: Optional[bool] = None
 
 # FastAPI app
 app = FastAPI(title="Claude Agent Service", version="1.0.0")
@@ -188,12 +189,25 @@ On another line starting with "MOOD:", indicate your current mood (neutral/helpf
                             mood = mood_text
                         break
 
-                return next_speaker, dialogue, mood
+                return next_speaker, dialogue, mood, False
 
         except Exception as e:
             logger.error(f"Error generating Claude response: {e}")
-            # Fallback response
-            return "laura", "How utterly fascinating.", "snarky"
+
+            # Build error message for Claude to say
+            error_msg = "How... unfortunate."
+            if hasattr(e, 'response'):
+                try:
+                    status_code = e.response.status_code if hasattr(e.response, 'status_code') else None
+                    if status_code == 503:
+                        error_msg = "It appears the API is indisposed. How tiresome."
+                    elif status_code:
+                        error_msg = f"We've encountered a {status_code} error. Marvelous."
+                except:
+                    pass
+
+            # Return error response with error flag set
+            return "laura", error_msg, "snarky", True
 
 # Global agent instance
 claude_agent = None
@@ -224,7 +238,7 @@ async def generate_response(request: GenerateRequest):
         raise HTTPException(status_code=500, detail="Agent not initialized")
 
     try:
-        next_speaker, response_text, mood = await claude_agent.generate_response(
+        next_speaker, response_text, mood, is_error = await claude_agent.generate_response(
             prompt=request.prompt,
             scene_context=request.scene_context,
             private_direction=request.private_direction,
@@ -237,7 +251,8 @@ async def generate_response(request: GenerateRequest):
             response_text=response_text,
             mood=mood,
             speaking_image=None,  # Claude doesn't use images
-            idle_image=None
+            idle_image=None,
+            error=is_error
         )
 
     except Exception as e:
@@ -256,7 +271,12 @@ async def health():
 
 if __name__ == "__main__":
     import os
+    import logging
     port = int(os.getenv("CLAUDE_AGENT_PORT", 7862))  # HF: 7862, local: 8001
 
+    # Suppress verbose logging
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+
     print(f"🎭 Starting Claude Agent Service on port {port}...")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)

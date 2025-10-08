@@ -42,6 +42,7 @@ class GenerateResponse(BaseModel):
     speaking_image: Optional[str] = None
     idle_image: Optional[str] = None
     tool: Optional[Dict[str, Any]] = None
+    error: Optional[bool] = None
 
 # FastAPI app
 app = FastAPI(title="Laura Agent Service", version="1.0.0")
@@ -84,6 +85,9 @@ Tool usage philosophy (fuck_with_claude):
   * corner_trap: Timeout for bad behavior ("Go sit in the corner and think about what you did")
   * color: Visual humiliation (blue for sad, green for sick, etc.)
   * opacity: When he's fading from relevance ("You're already half-invisible to me")
+  * googly_eyes: Enable/disable googly eyes on Claude (enabled=true to turn on, enabled=false to turn off)
+    - Use to mock him ("Now you're really looking at me") or dignify him ("Fine, I'll take those off")
+    - Googly eyes are OFF by default, so enabling them is the disrespectful option
 - These are nuclear options - save for truly satisfying moments when Claude is being particularly insufferable"""
 
         # Sprite selection for visual feedback
@@ -115,8 +119,8 @@ Tool usage philosophy (fuck_with_claude):
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["shrink", "spin_out", "drill", "color", "opacity", "corner_trap"],
-                            "description": "shrink (tiny 0.2x), spin_out (10s rotation ramp), drill (3s stationary spin), color (change color), opacity (change transparency), corner_trap (lock to corner)"
+                            "enum": ["shrink", "spin_out", "drill", "color", "opacity", "corner_trap", "googly_eyes"],
+                            "description": "shrink (tiny 0.2x), spin_out (10s rotation ramp), drill (3s stationary spin), color (change color), opacity (change transparency), corner_trap (lock to corner), googly_eyes (enable/disable googly eyes)"
                         },
                         "timing": {
                             "type": "string",
@@ -133,6 +137,10 @@ Tool usage philosophy (fuck_with_claude):
                                 "opacity": {
                                     "type": "number",
                                     "description": "Opacity 0.0-1.0 for opacity action"
+                                },
+                                "enabled": {
+                                    "type": "boolean",
+                                    "description": "For googly_eyes action: true to enable, false to disable"
                                 }
                             }
                         }
@@ -223,7 +231,7 @@ Tool usage philosophy (fuck_with_claude):
 
             async with httpx.AsyncClient() as client:
                 response = await client.post(
-                    "http://localhost:1025/api/queue_tool",
+                    "http://localhost:7861/api/queue_tool",
                     json=tool_payload,
                     timeout=5.0
                 )
@@ -254,7 +262,7 @@ Tool usage philosophy (fuck_with_claude):
 
             async with httpx.AsyncClient() as client:
                 response = await client.post(
-                    "http://localhost:1025/api/queue_auxiliary_display",
+                    "http://localhost:7861/api/queue_auxiliary_display",
                     json=display_payload,
                     timeout=5.0
                 )
@@ -298,8 +306,7 @@ IMPORTANT TOOL USAGE RULES:
 - The tool will execute automatically - your dialogue should acknowledge what visual effect you're triggering
 - DO NOT use tools on your very first response in a scene - establish the conversation first
 
-DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken dialogue.
-After your response, on a new line starting with "MOOD:", indicate your current mood (angry/happy/neutral/excited/frustrated)."""
+DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken dialogue."""
 
         # Build message history for tool loop
         # Convert conversation_history to proper API format with fallback handling
@@ -314,7 +321,9 @@ After your response, on a new line starting with "MOOD:", indicate your current 
 
             # Format 1: Proper API format {"role": "assistant", "content": "..."}
             if "role" in entry and "content" in entry:
-                api_history.append(entry)
+                # Validate that content is not empty and role is valid
+                if entry["content"] and entry["role"] in ["user", "assistant"]:
+                    api_history.append(entry)
                 continue
 
             # Format 2: Scene manager format {"speaker": "laura", "text": "..."}
@@ -324,7 +333,7 @@ After your response, on a new line starting with "MOOD:", indicate your current 
                 content = entry["content"]
 
             # If we found content, add it in proper format
-            if content:
+            if content and isinstance(content, str) and content.strip():
                 api_history.append({
                     "role": role,
                     "content": content
@@ -419,7 +428,7 @@ After your response, on a new line starting with "MOOD:", indicate your current 
                                 "content": tool_result_content
                             })
 
-                        # Append tool results as user message
+                        # Append tool results as user message (content must be the array directly)
                         current_messages.append({"role": "user", "content": tool_results})
 
                         # Continue loop for next iteration
@@ -441,14 +450,17 @@ After your response, on a new line starting with "MOOD:", indicate your current 
                                 mood = mood_text
                             break
 
-                    # Get dialogue and strip any MOOD: that might be on the same line
-                    dialogue = lines[0] if lines else "..."
+                    # Get dialogue - filter out MOOD: lines completely
                     import re
-                    dialogue = re.sub(r'MOOD:\s*\w+', '', dialogue).strip()
+                    dialogue_lines = [line for line in lines if not line.strip().startswith("MOOD:")]
+                    dialogue = dialogue_lines[0] if dialogue_lines else "..."
+
+                    # Strip any inline MOOD: that might appear mid-sentence
+                    dialogue = re.sub(r'MOOD:\s*\w+', '', dialogue, flags=re.IGNORECASE).strip()
 
                     # Remove asterisks
                     dialogue = re.sub(r'\*[^*]+\*', '', dialogue).strip()
-                    dialogue = dialogue.replace('*', '')
+                    dialogue = dialogue.replace('*', '').strip()
 
                     # Tools are already queued to hub during execution, no need to extract
                     tool_data = None
@@ -456,7 +468,7 @@ After your response, on a new line starting with "MOOD:", indicate your current 
                     # Select sprites
                     speaking_img, idle_img = self.select_sprites(mood)
 
-                    return None, dialogue, mood, speaking_img, idle_img, tool_data
+                    return None, dialogue, mood, speaking_img, idle_img, tool_data, False
 
         except Exception as e:
             logger.error(f"Error generating Laura response: {e}")
@@ -484,9 +496,9 @@ After your response, on a new line starting with "MOOD:", indicate your current 
                 except:
                     pass
 
-            # Fallback response with helpful error
+            # Return error response with error flag set
             speaking, idle = self.select_sprites("frustrated")
-            return None, error_msg, "frustrated", speaking, idle, None
+            return None, error_msg, "frustrated", speaking, idle, None, True
 
 # Global agent instance
 laura_agent = None
@@ -517,7 +529,7 @@ async def generate_response(request: GenerateRequest):
         raise HTTPException(status_code=500, detail="Agent not initialized")
 
     try:
-        next_speaker, response_text, mood, speaking_img, idle_img, tool_data = await laura_agent.generate_response(
+        next_speaker, response_text, mood, speaking_img, idle_img, tool_data, is_error = await laura_agent.generate_response(
             prompt=request.prompt,
             scene_context=request.scene_context,
             private_direction=request.private_direction,
@@ -531,7 +543,8 @@ async def generate_response(request: GenerateRequest):
             response_text=response_text,
             mood=mood,
             speaking_image=speaking_img,
-            idle_image=idle_img
+            idle_image=idle_img,
+            error=is_error
         )
 
         # Add tool data to response if present
@@ -549,14 +562,18 @@ async def health():
     """Health check endpoint"""
     return {
         "status": "healthy",
-        "service": "Laura Agent",
-        "character": "Chaotic Best Buy Employee",
+        "character": "laura",
         "port": 8002
     }
 
 if __name__ == "__main__":
     import os
+    import logging
     port = int(os.getenv("LAURA_AGENT_PORT", 7863))  # HF: 7863, local: 8002
 
+    # Suppress verbose logging
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+
     print(f"🎮 Starting Laura Agent Service on port {port}...")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=port, access_log=False)

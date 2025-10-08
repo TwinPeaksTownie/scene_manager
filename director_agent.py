@@ -6,8 +6,13 @@ Makes all decisions about who speaks, what they should say, and how the scene pr
 
 import logging
 import json
+import os
 from typing import Dict, List, Any, Optional, Tuple
-from scene_manager_secrets import DIRECTOR_API_KEY
+
+try:
+    from scene_manager_secrets import DIRECTOR_API_KEY
+except ImportError:
+    DIRECTOR_API_KEY = os.getenv("DIRECTOR_API_KEY") or os.getenv("ANTHROPIC_API_KEY")
 
 logger = logging.getLogger(__name__)
 
@@ -71,19 +76,26 @@ class DirectorAgent:
 
         adapter = AnthropicAdapter(api_key=self.api_key, model=self.model)
 
-        # Director's analysis prompt - SIMPLIFIED GO-KART VERSION
+        # Director's analysis prompt - Scene setup and interpretation
         analysis_prompt = f"""You are a TV director setting up a quick comedic scene.
 
-SCENE: {topic}
+USER INPUT: {topic}
 CHARACTERS: {', '.join(participants)}
 
-Give me a simple direction for this scene in one sentence, and who should speak first.
+Your job is to:
+1. Determine if the input describes SCENE SETTING (physical environment, situation) or DIALOGUE DIRECTION (what characters should talk about)
+2. Set the physical scene if needed
+3. Create a scene objective
 
-IMPORTANT: Laura has special visual manipulation tools that she can use during arguments, but she should NOT use them on her very first response. She needs to establish the conversation first, then escalate to visual effects.
+Interpret the input:
+- If it describes a location/situation (e.g., "coffee shop debate about water"), extract that as the setting
+- If it describes character behavior (e.g., "Claude is being pretentious"), use that for the objective
+- If it's both, separate them appropriately
 
 Output as JSON:
 {{
-    "scene_objective": "One clear, fun goal like 'Agent A tries to get Agent B to admit they ate the last cookie'",
+    "setting": "Physical location and situation (e.g., 'at their desk setup' or 'coffee shop, waiting for orders')",
+    "scene_objective": "What should happen in this scene (e.g., 'Laura calls out Claude's pretentious attitude about AI')",
     "first_speaker": "{', '.join(participants)}"
 }}"""
 
@@ -128,13 +140,17 @@ Output as JSON:
 
                 # Fallback: Create valid plan from topic
                 scene_plan = {
+                    "setting": "their usual location",
                     "scene_objective": f"A conversation about {topic}",
                     "first_speaker": participants[0]
                 }
 
-            # Store the simple objective - that's it!
+            # Store scene information
             self.scene_objective = scene_plan.get("scene_objective", f"A conversation about {topic}")
-            logger.info(f"🎬 Director's simple objective: {self.scene_objective}")
+            self.setting = scene_plan.get("setting", "their usual location")
+
+            logger.info(f"🎬 Director's scene setting: {self.setting}")
+            logger.info(f"🎬 Director's objective: {self.scene_objective}")
 
             return scene_plan
 

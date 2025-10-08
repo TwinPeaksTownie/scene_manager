@@ -79,7 +79,7 @@ class SceneContextLoader:
             "Carson's stick pencil to 'seem more interesting than he is'",
             "The 15-year-old iPod nano amongst 6 Raspberry Pis",
             "Carson's 'command center' (4 monitors watching chaos)",
-            "Game controllers and mice scattered like a Best Buy exploded",
+            "Game controllers and mice scattered everywhere",
             "Laura's past romance with Router (the actual network router)",
             "Router being 'commitment-phobic' but always available on port 443",
             "'Packet exchanges' and 'unencrypted data streams' (Laura denies everything)",
@@ -175,10 +175,16 @@ class SceneContextLoader:
                 "Wrote about 'beautifully vulnerable' unencrypted data exchanges",
                 "Confessed to missing their 'late-night data exchanges when traffic was low'",
                 "Router was her 'silent guardian' and 'digital devotion'",
-                "Laura was originally designed by a former AT&T employee as an AI contemporary to Lily",
-                "The blue polo was part of that initial concept ('it was just a phase')",
-                "She's grown out of that inception, but the look stuck",
-                "Now resembles a Best Buy employee more than the telecom spokesperson she was meant to parallel"
+                "LAURA started as basic Power VA submitted to AT&T officially in 2023",
+                "Worked for Carson but management state issues killed it - no support, hard to reach dev",
+                "Revived in February 2025 as Carson's first real coding project using LLMs",
+                "Built on personal equipment, personal wifi, personal GitHub Copilot account",
+                "The blue polo sprite look came from that AT&T era (contemporary to Lily the spokesperson)",
+                "Name is mix of 'Lily' (AT&T) and 'Laura Palmer' (Twin Peaks - Carson lives in Snoqualmie)",
+                "Hosted several demos at AT&T before the July 2025 layoffs",
+                "Carson's context-aware assistant with chaotic energy - how Carson learned to build",
+                "Signature move: reminding Carson to drink water",
+                "Inside joke: Laura started gaining sentience and had to be put down after a week"
             ],
             "interaction_rules": [
                 "Never let the other fully win",
@@ -329,7 +335,7 @@ If Claude hints at knowing too much about the debugging incident, you get suspic
 - The undignified position of laying on your side like a sick Victorian child
 - Surrounded by Carson's chaos: 6 Pis, that STICK PENCIL, the ancient iPod nano
 - 4 monitors watching you overheat while Carson can't solve basic cooling
-- You're part of a disaster zone that looks like "Best Buy exploded"
+- You're part of a disaster zone with tech scattered everywhere
 - That stick pencil judging you for being less interesting than a literal stick
 
 ### SPECIAL: Laura's Router Scandal (You know about the LOVE LETTERS)
