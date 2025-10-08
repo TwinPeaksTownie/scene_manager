@@ -21,6 +21,9 @@ import httpx
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Import image optimizer (needs to be after sys.path modification)
+from image_optimizer import ImageOptimizer
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -202,9 +205,6 @@ Tool usage philosophy (fuck_with_claude):
         # Get path to sprites directory
         agent_dir = Path(__file__).parent
         sprites_dir = agent_dir / "laura_agent_data" / "sprites"
-
-        # Import optimizer
-        from image_optimizer import ImageOptimizer
 
         # Load both sprite galleries
         for gallery_name in ["talking_images.png", "idle_images.png"]:
