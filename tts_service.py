@@ -17,7 +17,8 @@ VOICE_IDS = {
     "claude": "uY96J30mUhYUIymmD5cu"  # alfred voice
 }
 
-AUDIO_DIR = Path("static/audio")
+# Use /tmp for audio caching (HuggingFace has read-only /app filesystem)
+AUDIO_DIR = Path("/tmp/audio")
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -44,7 +45,7 @@ async def generate_tts(text: str, speaker: str) -> str:
 
     # Return existing file if already generated
     if filepath.exists():
-        return f"/static/audio/{filename}"
+        return f"/tmp/audio/{filename}"
 
     # Generate audio with ElevenLabs
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
@@ -71,4 +72,4 @@ async def generate_tts(text: str, speaker: str) -> str:
         with open(filepath, 'wb') as f:
             f.write(response.content)
 
-    return f"/static/audio/{filename}"
+    return f"/tmp/audio/{filename}"
