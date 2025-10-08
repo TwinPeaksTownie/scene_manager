@@ -917,3 +917,6 @@ function showStatus(message, type) {
         statusEl.classList.remove('show');
     }, 5000);
 }
+
+// Initialize on page load
+document.addEventListener('DOMContentLoaded', init);
