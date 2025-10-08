@@ -772,13 +772,9 @@ async def websocket_endpoint(websocket: WebSocket):
             del ws_connections[speaker]
 
 @app.get("/health")
-async def health_check():
-    """Health check"""
-    return {
-        "status": "healthy",
-        "service": "Scene Server v4.0 (Consolidated)",
-        "scene_active": scene_manager.state == SceneState.ACTIVE
-    }
+def health_check():
+    print("====== /health endpoint was hit successfully! ======")
+    return {"status": "ok"}
 
 def start_agent_service(name, command, port):
     """Start an agent service in the background"""
@@ -822,17 +818,17 @@ def main():
         os.environ["LAURA_AGENT_PORT"] = "8002"
 
         # Start agent services
-        services.append(start_agent_service(
-            "Claude Agent",
-            "python agents/claude_agent.py",
-            8001
-        ))
+        # services.append(start_agent_service(
+        #     "Claude Agent",
+        #     "python agents/claude_agent.py",
+        #     8001
+        # ))
 
-        services.append(start_agent_service(
-            "Laura Agent",
-            "python agents/laura_agent.py",
-            8002
-        ))
+        # services.append(start_agent_service(
+        #     "Laura Agent",
+        #     "python agents/laura_agent.py",
+        #     8002
+        # ))
 
         # Start main FastAPI server
         logger.info("Starting main FastAPI server on port 7860...")
