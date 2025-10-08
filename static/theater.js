@@ -228,18 +228,19 @@ function handleWebSocketMessage(message) {
 }
 
 async function handleDialogue(message) {
-    const speaker = message.speaker;
-    const text = message.text;
+    try {
+        const speaker = message.speaker;
+        const text = message.text;
 
-    console.log(`${speaker}: ${text}`);
+        console.log(`${speaker}: ${text}`);
 
-    // Make both dialogue boxes visible
-    document.getElementById('claude-dialogue').classList.add('active');
-    document.getElementById('laura-dialogue').classList.add('active');
+        // Make both dialogue boxes visible
+        document.getElementById('claude-dialogue').classList.add('active');
+        document.getElementById('laura-dialogue').classList.add('active');
 
-    // Update current speaker's box with text
-    const dialogueBox = document.getElementById(`${speaker}-dialogue`);
-    dialogueBox.textContent = text;
+        // Update current speaker's box with text
+        const dialogueBox = document.getElementById(`${speaker}-dialogue`);
+        dialogueBox.textContent = text;
 
     // Load and display Laura's images if this is her turn (non-blocking)
     if (speaker === 'laura') {

@@ -82,13 +82,11 @@ def main():
             8002
         ))
 
-        services.append(start_service(
-            "Gameboy Hub",
-            "python gameboy_hub.py",
-            7861
-        ))
+        # Gameboy Hub has been merged into Scene Server (port 7860)
+        # No longer starting as separate service
 
         # Start main scene server (this will be the primary service HuggingFace monitors)
+        # Now includes WebSocket endpoint and dialogue distribution
         logger.info("Starting Scene Server on port 7860...")
         subprocess.run(["python", "scene_server.py"], check=True)
 

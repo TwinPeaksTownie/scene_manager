@@ -6,6 +6,7 @@ Coordinates scene orchestration with proper character loading and caching
 
 import asyncio
 import logging
+import json
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
@@ -305,6 +306,17 @@ class StartSceneRequest(BaseModel):
     laura_api_key: Optional[str] = None
     director_api_key: Optional[str] = None
 
+class DialoguePayload(BaseModel):
+    """Dialogue distribution request from turn_manager"""
+    speaker: str
+    turn: int
+    text: str
+    is_first: bool  # True for turn 1, False for all others
+    mood: str = None
+    speaking_image: str = None
+    idle_image: str = None
+    tool: Dict = None  # Laura's tool data
+
 # API Endpoints
 @app.get("/")
 async def root():
@@ -403,50 +415,201 @@ async def get_tts_audio(text: str, speaker: str):
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
+@app.post("/api/dialogue/distribute_single")
+async def distribute_dialogue(payload: DialoguePayload):
+    """
+    Receive dialogue from turn_manager and broadcast to all connected devices
+
+    For web demo: Broadcast to all connected clients
+    For hardware: Send to specific device by speaker name
+
+    For is_first=True: Send immediately and device plays
+    For is_first=False: Send immediately, then send play_signal 0.1s later
+
+    Tool timing synchronization:
+    - "start" timing: Execute when play_signal is sent to Laura (as she begins speaking)
+    - "end" timing: Execute when Laura's playback_complete arrives (after she finishes)
+    """
+    speaker = payload.speaker
+
+    # Build message for device
+    message = {
+        "type": "dialogue",
+        "speaker": payload.speaker,
+        "turn": payload.turn,
+        "text": payload.text,
+        "is_first": payload.is_first
+    }
+
+    # Add visual data if present
+    if payload.mood:
+        message["mood"] = payload.mood
+    if payload.speaking_image:
+        message["speaking_image"] = payload.speaking_image
+    if payload.idle_image:
+        message["idle_image"] = payload.idle_image
+
+    # For web demo: broadcast to ALL connected clients
+    # For hardware: send to specific device
+    sent_count = 0
+    if ws_connections:
+        for device_name, ws in ws_connections.items():
+            try:
+                await ws.send_text(json.dumps(message))
+                sent_count += 1
+                logger.info(f"📤 Sent turn {payload.turn} to {device_name} (is_first={payload.is_first})")
+            except Exception as e:
+                logger.error(f"Failed to send to {device_name}: {e}")
+    else:
+        logger.warning(f"⚠️ No devices connected to receive turn {payload.turn}")
+
+    # Handle tool if present (only Laura has tools)
+    if payload.tool and speaker == "laura" and payload.tool.get("action"):
+        tool = payload.tool
+        timing = tool.get("timing", "end")
+
+        # Store tool with timing info for execution at correct moment
+        if payload.turn not in pending_tools:
+            pending_tools[payload.turn] = []
+
+        pending_tools[payload.turn].append({
+            "tool": tool,
+            "timing": timing
+        })
+        logger.info(f"🔧 Queued {timing}-timing tool for turn {payload.turn}: {tool.get('action')} ({len(pending_tools[payload.turn])} total)")
+
+    # For Turn 1 with "start" timing tools, execute immediately (no play signal needed)
+    if payload.is_first and payload.turn in pending_tools:
+        tools_for_turn = pending_tools[payload.turn]
+        start_tools = [t for t in tools_for_turn if t["timing"] == "start"]
+
+        if start_tools:
+            tool_names = [t['tool'].get('action') for t in start_tools]
+            logger.info(f"⭐ LAURA TURN {payload.turn}: Using tools {tool_names} (start timing, Turn 1)")
+            for tool_data in start_tools:
+                await execute_tool(tool_data["tool"])
+
+            # Remove executed tools from pending list
+            pending_tools[payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
+            if not pending_tools[payload.turn]:
+                pending_tools.pop(payload.turn)
+
+    # For non-first turns, send play signal after 0.1s delay
+    # For web demo, we don't need play signals (speech happens automatically)
+    # This is kept for hardware gameboy compatibility
+    if not payload.is_first and ws_connections:
+        async def send_play_signal():
+            await asyncio.sleep(0.1)
+            # Broadcast play signal to all connected devices
+            for device_name, ws in ws_connections.items():
+                try:
+                    await ws.send_text(json.dumps({"type": "play", "turn": payload.turn}))
+                    logger.info(f"▶️  Sent play_signal to {device_name} for turn {payload.turn}")
+                except Exception as e:
+                    logger.error(f"Failed to send play signal to {device_name}: {e}")
+
+            # If there are "start" timing tools for this turn, execute them now
+            if payload.turn in pending_tools:
+                tools_for_turn = pending_tools[payload.turn]
+                start_tools = [t for t in tools_for_turn if t["timing"] == "start"]
+
+                if start_tools:
+                    tool_names = [t['tool'].get('action') for t in start_tools]
+                    logger.info(f"⭐ LAURA TURN {payload.turn}: Using tools {tool_names} (start timing)")
+                    for tool_data in start_tools:
+                        await execute_tool(tool_data["tool"])
+
+                    # Remove executed tools from pending list
+                    pending_tools[payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
+                    if not pending_tools[payload.turn]:
+                        pending_tools.pop(payload.turn)
+
+        asyncio.create_task(send_play_signal())
+
+    return {"status": "ok", "devices_sent": sent_count, "turn": payload.turn}
+
+# WebSocket connections: speaker -> websocket
+ws_connections: Dict[str, WebSocket] = {}
+
+# Store tools with timing info, keyed by turn number
+pending_tools: Dict[int, List[Dict[str, Any]]] = {}
+
+async def execute_tool(tool: Dict[str, Any]):
+    """Execute a tool command from Laura - routes to Claude's device for star manipulation"""
+    action = tool.get("action")
+    parameters = tool.get("parameters", {})
+
+    message = {
+        "type": "star_manipulation",
+        "action": action,
+        "parameters": parameters
+    }
+
+    devices_sent = []
+    if "claude" in ws_connections:
+        await ws_connections["claude"].send_text(json.dumps(message))
+        devices_sent.append("claude_gameboy")
+
+    if "web_client" in ws_connections:
+        await ws_connections["web_client"].send_text(json.dumps(message))
+        devices_sent.append("web_client")
+
+    if devices_sent:
+        params_str = f" (params: {parameters})" if parameters else ""
+        logger.info(f"   ✅ Star manipulation '{action}'{params_str} → {', '.join(devices_sent)}")
+    else:
+        logger.warning(f"   ❌ Star manipulation '{action}' FAILED - No devices connected")
+
 @app.websocket("/ws")
-async def websocket_proxy(websocket: WebSocket):
-    """
-    WebSocket proxy to gameboy_hub
-    HuggingFace only exposes port 7860, so we proxy WebSocket connections to gameboy_hub on localhost:7861
-    """
+async def websocket_endpoint(websocket: WebSocket):
+    """Direct WebSocket endpoint for browser and gameboy devices"""
     await websocket.accept()
-    logger.info("WebSocket client connected, proxying to gameboy_hub on localhost:7861")
+    logger.info("WebSocket client connected")
+    speaker = None
 
     try:
-        # Connect to gameboy_hub
-        async with websockets.connect("ws://localhost:7861/ws") as hub_ws:
-            # Create bidirectional proxy
-            async def forward_to_hub():
-                try:
-                    while True:
-                        data = await websocket.receive_text()
-                        await hub_ws.send(data)
-                except WebSocketDisconnect:
-                    logger.info("Client disconnected")
-                    return  # Clean exit
-                except Exception as e:
-                    logger.error(f"Error forwarding to hub: {e}")
-                    return
+        while True:
+            data = await websocket.receive_text()
+            message = json.loads(data)
+            message_type = message.get("type")
 
-            async def forward_to_client():
-                try:
-                    async for message in hub_ws:
-                        await websocket.send_text(message)
-                except Exception as e:
-                    logger.error(f"Error forwarding to client: {e}")
-                    return
+            if message_type == "device_registration":
+                speaker = message.get("speaker")
+                if speaker:
+                    ws_connections[speaker] = websocket
+                    logger.info(f"📱 Device registered: {speaker}")
+                else:
+                    logger.error("❌ Registration missing speaker")
 
-            # Run both directions concurrently, cancel both if either finishes
-            await asyncio.gather(forward_to_hub(), forward_to_client(), return_exceptions=True)
+            elif message_type == "playback_complete":
+                turn = message.get("turn")
+                logger.info(f"🔔 Playback complete from {speaker}: Turn {turn}")
 
-    except Exception as e:
-        logger.error(f"WebSocket proxy error: {e}")
-    finally:
-        # Only close if not already closed
-        try:
-            await websocket.close()
-        except RuntimeError:
-            pass  # Already closed
+                # Execute any pending "end" timing tools for this turn
+                if turn in pending_tools:
+                    tools_for_turn = pending_tools[turn]
+                    end_tools = [t for t in tools_for_turn if t["timing"] == "end"]
+
+                    if end_tools:
+                        tool_names = [t['tool'].get('action') for t in end_tools]
+                        logger.info(f"⭐ LAURA TURN {turn}: Using tools {tool_names} (end timing)")
+                        for tool_data in end_tools:
+                            await execute_tool(tool_data["tool"])
+
+                        # Remove executed tools from pending list
+                        pending_tools[turn] = [t for t in tools_for_turn if t["timing"] != "end"]
+                        if not pending_tools[turn]:
+                            pending_tools.pop(turn)
+
+                # Forward to orchestrator
+                if scene_manager.state == SceneState.ACTIVE and turn is not None:
+                    if scene_manager.orchestrator:
+                        asyncio.create_task(scene_manager.orchestrator.handle_playback_complete(turn))
+
+    except WebSocketDisconnect:
+        logger.info(f"📱 Device disconnected: {speaker}")
+        if speaker and speaker in ws_connections:
+            del ws_connections[speaker]
 
 if __name__ == "__main__":
     import os

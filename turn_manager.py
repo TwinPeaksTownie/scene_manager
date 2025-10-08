@@ -337,8 +337,8 @@ class TurnManager:
             is_first: Whether this starts playback immediately
         """
         try:
-            # Use HUB_PORT environment variable or default to 7861
-            hub_port = os.getenv("HUB_PORT", "7861")
+            # Use HUB_PORT environment variable or default to 7860 (scene_server with merged hub)
+            hub_port = os.getenv("HUB_PORT", "7860")
             hub_url = f"http://localhost:{hub_port}/api/dialogue/distribute_single"
 
             payload = {
