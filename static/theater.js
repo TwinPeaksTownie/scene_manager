@@ -276,6 +276,16 @@ async function playElevenLabsAudio(text, speaker, turn) {
 
         if (!response.ok) {
             console.error('TTS request failed:', response.statusText);
+            // Send playback_complete anyway to prevent blocking
+            if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                setTimeout(() => {
+                    state.ws.send(JSON.stringify({
+                        type: 'playback_complete',
+                        turn: turn
+                    }));
+                    console.log(`Sent playback_complete for turn ${turn} (TTS failed)`);
+                }, 1000);
+            }
             return;
         }
 
