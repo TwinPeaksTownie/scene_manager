@@ -19,8 +19,19 @@ from contextlib import asynccontextmanager
 import websockets
 
 # Import the enhanced orchestrator and agents
-from turn_manager import TurnManager
-from tts_service import generate_tts
+# Delayed imports to prevent startup blocking
+TurnManager = None
+generate_tts = None
+
+def lazy_imports():
+    """Import heavy dependencies only when needed"""
+    global TurnManager, generate_tts
+    if TurnManager is None:
+        from turn_manager import TurnManager as TM
+        TurnManager = TM
+    if generate_tts is None:
+        from tts_service import generate_tts as gt
+        generate_tts = gt
 
 # Configure logging - simple format for readability
 logging.basicConfig(
@@ -61,7 +72,7 @@ class SceneManager:
     """Main scene management server"""
 
     def __init__(self):
-        self.orchestrator: Optional[TurnManager] = None
+        self.orchestrator = None  # Type will be TurnManager when loaded
         self.state = SceneState.IDLE
         self.current_scene_id: Optional[str] = None
         self.loaded_agents = {}
@@ -76,6 +87,9 @@ class SceneManager:
         Returns:
             Status dict
         """
+        # Load TurnManager only when needed
+        lazy_imports()
+
         if self.state != SceneState.IDLE:
             raise HTTPException(status_code=400, detail="A scene is already active")
 
@@ -403,6 +417,8 @@ async def health_check():
 @app.get("/api/tts")
 async def get_tts_audio(text: str, speaker: str):
     """Generate or retrieve cached TTS audio using ElevenLabs"""
+    lazy_imports()
+
     import os
     api_key = os.getenv("ELEVENLABS_API_KEY")
     logger.info(f"🔊 TTS request for {speaker}: '{text[:50]}...' (API key present: {bool(api_key)})")
