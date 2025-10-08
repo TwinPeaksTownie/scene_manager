@@ -473,8 +473,10 @@ async def websocket_proxy(websocket: WebSocket):
                         await hub_ws.send(data)
                 except WebSocketDisconnect:
                     logger.info("Client disconnected")
+                    return  # Clean exit
                 except Exception as e:
                     logger.error(f"Error forwarding to hub: {e}")
+                    return
 
             async def forward_to_client():
                 try:
@@ -482,9 +484,10 @@ async def websocket_proxy(websocket: WebSocket):
                         await websocket.send_text(message)
                 except Exception as e:
                     logger.error(f"Error forwarding to client: {e}")
+                    return
 
-            # Run both directions concurrently
-            await asyncio.gather(forward_to_hub(), forward_to_client())
+            # Run both directions concurrently, cancel both if either finishes
+            await asyncio.gather(forward_to_hub(), forward_to_client(), return_exceptions=True)
 
     except Exception as e:
         logger.error(f"WebSocket proxy error: {e}")
