@@ -777,9 +777,9 @@ def health_check():
     print("====== /health endpoint was hit successfully! ======")
     return {"status": "ok"}
 
-def start_agent_service(name, command, port):
+def start_agent_service(name, command):
     """Start an agent service in the background"""
-    logger.info(f"Starting {name} on port {port}...")
+    logger.info(f"Starting {name}...")
 
     env = os.environ.copy()
     process = subprocess.Popen(
@@ -811,17 +811,15 @@ def main():
         logger.info("🎭 Starting BattleBots AI Theater services...")
 
         # Start agent services
-        # services.append(start_agent_service(
-        #     "Claude Agent",
-        #     "python agents/claude_agent.py",
-        #     8001
-        # ))
+        services.append(start_agent_service(
+            "Claude Agent",
+            "python agents/claude_agent.py"
+        ))
 
-        # services.append(start_agent_service(
-        #     "Laura Agent",
-        #     "python agents/laura_agent.py",
-        #     8002
-        # ))
+        services.append(start_agent_service(
+            "Laura Agent",
+            "python agents/laura_agent.py"
+        ))
 
         # Start main FastAPI server
         logger.info("Starting main FastAPI server on port 7860...")
