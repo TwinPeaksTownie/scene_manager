@@ -7,6 +7,7 @@ Starts all required services for the multi-agent conversation system
 import subprocess
 import time
 import sys
+import os
 import logging
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -15,12 +16,17 @@ logger = logging.getLogger(__name__)
 def start_service(name, command, port):
     """Start a service in the background"""
     logger.info(f"Starting {name} on port {port}...")
+
+    # Explicitly pass environment variables (especially API keys from HuggingFace Secrets)
+    env = os.environ.copy()
+
     process = subprocess.Popen(
         command,
         shell=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        universal_newlines=True
+        universal_newlines=True,
+        env=env
     )
 
     # Give it a moment to fail if there's an import error
@@ -42,6 +48,12 @@ def main():
     services = []
 
     try:
+        # Log API key presence for debugging
+        claude_key = os.environ.get("CLAUDE_API_KEY")
+        laura_key = os.environ.get("LAURA_API_KEY")
+        logger.info(f"CLAUDE_API_KEY present: {bool(claude_key)}")
+        logger.info(f"LAURA_API_KEY present: {bool(laura_key)}")
+
         # Start agent services first
         logger.info("🎭 Starting BattleBots AI Theater services...")
 
