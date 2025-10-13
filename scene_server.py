@@ -2,15 +2,18 @@
 """
 Scene Server - Director-First Architecture
 Coordinates scene orchestration with proper character loading and caching
+Supports concurrent multi-user sessions
 """
 
 import asyncio
 import logging
 import json
+import uuid
+import time
 from typing import Dict, Any, Optional, List
 from enum import Enum
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Cookie, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -57,14 +60,21 @@ class SceneState(Enum):
     ACTIVE = "active"
     STOPPING = "stopping"
 
-class SceneManager:
-    """Main scene management server"""
+# Session management constants
+MAX_CONCURRENT_SESSIONS = 3  # Conservative limit based on API rate limits
+SESSION_TIMEOUT_SECONDS = 3600  # 1 hour of inactivity
 
-    def __init__(self):
+class SceneManager:
+    """Main scene management server - per-session instance"""
+
+    def __init__(self, session_id: str):
+        self.session_id = session_id
         self.orchestrator = None  # Type will be TurnManager when loaded
         self.state = SceneState.IDLE
         self.current_scene_id: Optional[str] = None
         self.loaded_agents = {}
+        self.original_topic: Optional[str] = None  # Store original topic for comparison
+        self.last_activity = time.time()  # Track activity for cleanup
 
     async def start_scene(self, scene_params: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -76,11 +86,10 @@ class SceneManager:
         Returns:
             Status dict
         """
-        # Load TurnManager only when needed
-        lazy_imports()
+        self.last_activity = time.time()
 
         if self.state != SceneState.IDLE:
-            raise HTTPException(status_code=400, detail="A scene is already active")
+            raise HTTPException(status_code=400, detail="A scene is already active in this session")
 
         logger.info(f"🎭 Starting enhanced scene with topic: {scene_params.get('topic')}")
 
@@ -101,6 +110,7 @@ class SceneManager:
 
             # Get scene parameters
             topic = scene_params.get("topic", "a friendly debate")
+            self.original_topic = topic  # Store original for comparison on continue
             participants = scene_params.get("participants") or ["claude", "laura"]  # Handle None case
             intensity = scene_params.get("intensity", "medium")
             max_turns = scene_params.get("max_turns", 6)
@@ -121,7 +131,8 @@ class SceneManager:
             self.orchestrator = TurnManager(
                 director_api_key=director_api_key,  # Director is the brain
                 agent_service_urls=agent_service_urls,  # URLs to agent services
-                max_turns=max_turns
+                max_turns=max_turns,
+                session_id=self.session_id  # Pass session ID for dialogue distribution
             )
 
             self.state = SceneState.ACTIVE
@@ -184,17 +195,20 @@ class SceneManager:
             self.state = SceneState.IDLE
             return {"status": "error", "message": str(e)}
 
-    async def continue_scene(self, additional_turns: int = 6) -> Dict[str, Any]:
+    async def continue_scene(self, additional_turns: int = 6, current_topic: Optional[str] = None) -> Dict[str, Any]:
         """
         Continue a finished scene with additional turns
         Works with TurnManager's event-driven architecture
 
         Args:
             additional_turns: Number of additional turns to add
+            current_topic: Current topic from UI (for comparison with original)
 
         Returns:
             Status dict
         """
+        self.last_activity = time.time()
+
         try:
             # Check if we have a scene to continue
             if not self.orchestrator:
@@ -219,6 +233,19 @@ class SceneManager:
             logger.info(f"🔄 Continuing scene from turn {last_completed} with {additional_turns} more turns")
             logger.info(f"📊 Current state: completed={last_completed}, distributed={last_distributed}, max={old_max}")
 
+            # Check for topic change (if current_topic provided and different from original)
+            director_guidance = None
+            if current_topic and current_topic.strip():  # Not blank
+                if self.original_topic and current_topic != self.original_topic:
+                    logger.info(f"🔄 Topic change detected in continue_scene")
+                    # Call orchestrator to handle topic change with Director
+                    director_guidance = await self.orchestrator._handle_topic_change(current_topic)
+                    self.original_topic = current_topic  # Update stored original
+                else:
+                    logger.info(f"📝 Topic unchanged or same as original, continuing mechanically")
+            else:
+                logger.info(f"📝 No topic provided or blank, treating as unchanged")
+
             # Extend max_turns
             self.orchestrator.max_turns = old_max + additional_turns
             logger.info(f"📈 Extended max_turns from {old_max} to {self.orchestrator.max_turns}")
@@ -234,6 +261,13 @@ class SceneManager:
             # Generate next turn if not already generated (MUST AWAIT)
             if next_turn not in self.orchestrator.exchanges:
                 logger.info(f"🎬 Generating turn {next_turn} to continue scene")
+
+                # If we have Director guidance, we need to inject it into the next turn generation
+                # We'll temporarily store it and the turn generation will pick it up
+                if director_guidance:
+                    # Store guidance for next turn (will be picked up in _generate_turn)
+                    self.orchestrator._pending_director_guidance = director_guidance
+
                 await self.orchestrator._generate_turn(next_turn)
                 logger.info(f"✅ Turn {next_turn} generated")
 
@@ -247,7 +281,8 @@ class SceneManager:
                 "message": f"Scene continued with {additional_turns} additional turns",
                 "last_completed_turn": last_completed,
                 "next_turn": next_turn,
-                "new_max_turns": self.orchestrator.max_turns
+                "new_max_turns": self.orchestrator.max_turns,
+                "director_involved": director_guidance is not None
             }
 
         except Exception as e:
@@ -275,17 +310,87 @@ class SceneManager:
 
         return base_status
 
-# Global scene manager instance
-scene_manager = SceneManager()
+# Session management infrastructure
+scene_managers: Dict[str, SceneManager] = {}  # session_id -> SceneManager
+session_lock = asyncio.Lock()  # Protect concurrent access to scene_managers
+
+def generate_session_id() -> str:
+    """Generate a unique session ID"""
+    return str(uuid.uuid4())
+
+async def get_or_create_session(session_id: Optional[str] = None) -> tuple[str, SceneManager]:
+    """
+    Get existing session or create new one
+
+    Args:
+        session_id: Existing session ID or None for new session
+
+    Returns:
+        Tuple of (session_id, SceneManager)
+    """
+    async with session_lock:
+        # Clean up expired sessions first
+        await cleanup_expired_sessions()
+
+        # If no session_id provided, create new session
+        if not session_id or session_id not in scene_managers:
+            # Check session limit
+            if len(scene_managers) >= MAX_CONCURRENT_SESSIONS:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Server at capacity ({MAX_CONCURRENT_SESSIONS} concurrent sessions). Please try again later."
+                )
+
+            # Create new session
+            new_session_id = generate_session_id()
+            scene_managers[new_session_id] = SceneManager(new_session_id)
+            logger.info(f"📝 Created new session: {new_session_id} ({len(scene_managers)}/{MAX_CONCURRENT_SESSIONS})")
+            return new_session_id, scene_managers[new_session_id]
+
+        # Return existing session
+        manager = scene_managers[session_id]
+        manager.last_activity = time.time()
+        return session_id, manager
+
+async def cleanup_expired_sessions():
+    """Remove sessions that have been inactive for too long"""
+    current_time = time.time()
+    expired = []
+
+    for session_id, manager in list(scene_managers.items()):
+        if current_time - manager.last_activity > SESSION_TIMEOUT_SECONDS:
+            expired.append(session_id)
+
+    for session_id in expired:
+        logger.info(f"🗑️ Cleaning up expired session: {session_id}")
+        manager = scene_managers[session_id]
+        if manager.state == SceneState.ACTIVE:
+            await manager.stop_scene()
+        del scene_managers[session_id]
+
+    if expired:
+        logger.info(f"♻️ Cleaned up {len(expired)} expired sessions ({len(scene_managers)} remaining)")
+
+async def remove_session(session_id: str):
+    """Explicitly remove a session"""
+    async with session_lock:
+        if session_id in scene_managers:
+            manager = scene_managers[session_id]
+            if manager.state == SceneState.ACTIVE:
+                await manager.stop_scene()
+            del scene_managers[session_id]
+            logger.info(f"🗑️ Removed session: {session_id} ({len(scene_managers)} remaining)")
 
 # FastAPI app with lifespan management
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("🎭 Scene Server starting...")
+    logger.info("🎭 Scene Server starting (multi-session mode)...")
     yield
     logger.info("🎭 Scene Server shutting down...")
-    if scene_manager.state != SceneState.IDLE:
-        await scene_manager.stop_scene()
+    # Stop all active sessions
+    for session_id, manager in list(scene_managers.items()):
+        if manager.state != SceneState.IDLE:
+            await manager.stop_scene()
 
 app = FastAPI(title="Scene Server", version="3.0.0", lifespan=lifespan)
 
@@ -329,29 +434,63 @@ async def root():
     return FileResponse(static_path)
 
 @app.post("/scene/start")
-async def start_scene_endpoint(request: StartSceneRequest):
+async def start_scene_endpoint(
+    request: StartSceneRequest,
+    response: Response,
+    session_id: Optional[str] = Cookie(default=None)
+):
     """Start a new enhanced scene with director and character context"""
-    return await scene_manager.start_scene(request.model_dump())
+    # Get or create session
+    new_session_id, manager = await get_or_create_session(session_id)
+
+    # Set session cookie for client
+    response.set_cookie(key="session_id", value=new_session_id, httponly=True, max_age=SESSION_TIMEOUT_SECONDS)
+
+    result = await manager.start_scene(request.model_dump())
+    result["session_id"] = new_session_id
+    return result
 
 @app.post("/scene/stop")
-async def stop_scene_endpoint():
+async def stop_scene_endpoint(session_id: Optional[str] = Cookie(default=None)):
     """Stop the current scene"""
-    return await scene_manager.stop_scene()
+    if not session_id or session_id not in scene_managers:
+        raise HTTPException(status_code=404, detail="No active session found")
+
+    manager = scene_managers[session_id]
+    return await manager.stop_scene()
 
 @app.post("/scene/continue")
-async def continue_scene_endpoint(request: dict):
+async def continue_scene_endpoint(request: dict, session_id: Optional[str] = Cookie(default=None)):
     """Continue a stopped scene with additional turns"""
+    if not session_id or session_id not in scene_managers:
+        raise HTTPException(status_code=404, detail="No active session found")
+
+    manager = scene_managers[session_id]
     additional_turns = request.get("additional_turns", 6)
-    return await scene_manager.continue_scene(additional_turns)
+    current_topic = request.get("current_topic")  # Optional: current topic from UI
+    return await manager.continue_scene(additional_turns, current_topic)
 
 @app.get("/scene/status")
-async def get_status_endpoint():
+async def get_status_endpoint(session_id: Optional[str] = Cookie(default=None)):
     """Get current scene status"""
-    return scene_manager.get_status()
+    if not session_id or session_id not in scene_managers:
+        return {
+            "state": "no_session",
+            "message": "No active session found",
+            "active_sessions": len(scene_managers),
+            "max_sessions": MAX_CONCURRENT_SESSIONS
+        }
+
+    manager = scene_managers[session_id]
+    status = manager.get_status()
+    status["session_id"] = session_id
+    status["active_sessions"] = len(scene_managers)
+    status["max_sessions"] = MAX_CONCURRENT_SESSIONS
+    return status
 
 # Webhook for playback events
 @app.post("/playback_complete")
-async def playback_complete_webhook(request: dict):
+async def playback_complete_webhook(request: dict, session_id: Optional[str] = Cookie(default=None)):
     """
     Webhook for playback completion events from gameboy devices
     Drives the N+2 generation pattern
@@ -360,15 +499,21 @@ async def playback_complete_webhook(request: dict):
         completed_turn = request.get("turn")
         from_device = request.get("from_device")
 
-        logger.info(f"📨 Playback complete: turn {completed_turn} from {from_device}")
+        logger.info(f"📨 Playback complete: turn {completed_turn} from {from_device} (session: {session_id})")
 
-        if scene_manager.state == SceneState.ACTIVE and completed_turn is not None:
-            if scene_manager.orchestrator:
+        if not session_id or session_id not in scene_managers:
+            logger.warning(f"Playback complete for unknown session: {session_id}")
+            return {"status": "ignored", "reason": "Unknown session"}
+
+        manager = scene_managers[session_id]
+
+        if manager.state == SceneState.ACTIVE and completed_turn is not None:
+            if manager.orchestrator:
                 # Forward to orchestrator for N+2 generation (NON-BLOCKING)
-                asyncio.create_task(scene_manager.orchestrator.handle_playback_complete(completed_turn))
+                asyncio.create_task(manager.orchestrator.handle_playback_complete(completed_turn))
                 return {"status": "acknowledged", "turn": completed_turn}
 
-        logger.debug(f"Ignoring playback_complete: state={scene_manager.state.value}, turn={completed_turn}")
+        logger.debug(f"Ignoring playback_complete: state={manager.state.value}, turn={completed_turn}")
         return {"status": "ignored", "reason": "No active scene or invalid turn"}
 
     except Exception as e:
@@ -390,11 +535,15 @@ async def playback_started_webhook(request: dict):
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
+    # Check if any sessions are active
+    any_active = any(m.state == SceneState.ACTIVE for m in scene_managers.values())
+
     return {
         "status": "healthy",
         "service": "Scene Server v3.0",
         "mode": "director-guided with character caching",
-        "scene_active": scene_manager.state == SceneState.ACTIVE,
+        "scene_active": any_active,
+        "active_sessions": len(scene_managers),
         "features": {
             "director": DIRECTOR_API_KEY is not None,
             "caching": True,
@@ -406,8 +555,6 @@ async def health_check():
 @app.get("/api/tts")
 async def get_tts_audio(text: str, speaker: str):
     """Generate or retrieve cached TTS audio using ElevenLabs"""
-    lazy_imports()
-
     import os
     api_key = os.getenv("ELEVENLABS_API_KEY")
     logger.info(f"🔊 TTS request for {speaker}: '{text[:50]}...' (API key present: {bool(api_key)})")
@@ -423,7 +570,7 @@ async def get_tts_audio(text: str, speaker: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/dialogue/distribute_single")
-async def distribute_dialogue(payload: DialoguePayload):
+async def distribute_dialogue(payload: DialoguePayload, session_id: Optional[str] = Cookie(default=None)):
     """
     Receive dialogue from turn_manager and broadcast to all connected devices
 
@@ -437,6 +584,10 @@ async def distribute_dialogue(payload: DialoguePayload):
     - "start" timing: Execute when play_signal is sent to Laura (as she begins speaking)
     - "end" timing: Execute when Laura's playback_complete arrives (after she finishes)
     """
+    if not session_id or session_id not in scene_managers:
+        logger.warning(f"Dialogue distribution for unknown session: {session_id}")
+        return {"status": "error", "message": "Unknown session"}
+
     speaker = payload.speaker
 
     # Build message for device
@@ -456,92 +607,116 @@ async def distribute_dialogue(payload: DialoguePayload):
     if payload.idle_image:
         message["idle_image"] = payload.idle_image
 
-    # For web demo: broadcast to ALL connected clients
+    # For web demo: broadcast to ALL connected clients in this session
     # For hardware: send to specific device
     sent_count = 0
-    if ws_connections:
-        for device_name, ws in ws_connections.items():
+    session_connections = ws_connections.get(session_id, {})
+    if session_connections:
+        for device_name, ws in session_connections.items():
             try:
                 await ws.send_text(json.dumps(message))
                 sent_count += 1
-                logger.info(f"📤 Sent turn {payload.turn} to {device_name} (is_first={payload.is_first})")
+                logger.info(f"📤 Sent turn {payload.turn} to {device_name} (session: {session_id[:8]}..., is_first={payload.is_first})")
             except Exception as e:
                 logger.error(f"Failed to send to {device_name}: {e}")
     else:
-        logger.warning(f"⚠️ No devices connected to receive turn {payload.turn}")
+        logger.warning(f"⚠️ No devices connected to session {session_id[:8]}... for turn {payload.turn}")
 
     # Handle tool if present (only Laura has tools)
     if payload.tool and speaker == "laura" and payload.tool.get("action"):
         tool = payload.tool
         timing = tool.get("timing", "end")
 
-        # Store tool with timing info for execution at correct moment
-        if payload.turn not in pending_tools:
-            pending_tools[payload.turn] = []
+        # Store tool with timing info for execution at correct moment (per session)
+        if session_id not in pending_tools:
+            pending_tools[session_id] = {}
+        if payload.turn not in pending_tools[session_id]:
+            pending_tools[session_id][payload.turn] = []
 
-        pending_tools[payload.turn].append({
+        pending_tools[session_id][payload.turn].append({
             "tool": tool,
             "timing": timing
         })
-        logger.info(f"🔧 Queued {timing}-timing tool for turn {payload.turn}: {tool.get('action')} ({len(pending_tools[payload.turn])} total)")
+        logger.info(f"🔧 Queued {timing}-timing tool for turn {payload.turn} (session: {session_id[:8]}...): {tool.get('action')} ({len(pending_tools[session_id][payload.turn])} total)")
 
     # For Turn 1 with "start" timing tools, execute immediately (no play signal needed)
-    if payload.is_first and payload.turn in pending_tools:
-        tools_for_turn = pending_tools[payload.turn]
+    if payload.is_first and session_id in pending_tools and payload.turn in pending_tools[session_id]:
+        tools_for_turn = pending_tools[session_id][payload.turn]
         start_tools = [t for t in tools_for_turn if t["timing"] == "start"]
 
         if start_tools:
             tool_names = [t['tool'].get('action') for t in start_tools]
             logger.info(f"⭐ LAURA TURN {payload.turn}: Using tools {tool_names} (start timing, Turn 1)")
             for tool_data in start_tools:
-                await execute_tool(tool_data["tool"])
+                await execute_tool(tool_data["tool"], session_id)
 
             # Remove executed tools from pending list
-            pending_tools[payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
-            if not pending_tools[payload.turn]:
-                pending_tools.pop(payload.turn)
+            pending_tools[session_id][payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
+            if not pending_tools[session_id][payload.turn]:
+                pending_tools[session_id].pop(payload.turn)
 
     # For non-first turns, send play signal after 0.1s delay
     # For web demo, we don't need play signals (speech happens automatically)
     # This is kept for hardware gameboy compatibility
-    if not payload.is_first and ws_connections:
+    if not payload.is_first and session_connections:
         async def send_play_signal():
             await asyncio.sleep(0.1)
-            # Broadcast play signal to all connected devices
-            for device_name, ws in ws_connections.items():
+            # Broadcast play signal to all connected devices in this session
+            for device_name, ws in session_connections.items():
                 try:
                     await ws.send_text(json.dumps({"type": "play", "turn": payload.turn}))
-                    logger.info(f"▶️  Sent play_signal to {device_name} for turn {payload.turn}")
+                    logger.info(f"▶️  Sent play_signal to {device_name} for turn {payload.turn} (session: {session_id[:8]}...)")
                 except Exception as e:
                     logger.error(f"Failed to send play signal to {device_name}: {e}")
 
             # If there are "start" timing tools for this turn, execute them now
-            if payload.turn in pending_tools:
-                tools_for_turn = pending_tools[payload.turn]
+            if session_id in pending_tools and payload.turn in pending_tools[session_id]:
+                tools_for_turn = pending_tools[session_id][payload.turn]
                 start_tools = [t for t in tools_for_turn if t["timing"] == "start"]
 
                 if start_tools:
                     tool_names = [t['tool'].get('action') for t in start_tools]
                     logger.info(f"⭐ LAURA TURN {payload.turn}: Using tools {tool_names} (start timing)")
                     for tool_data in start_tools:
-                        await execute_tool(tool_data["tool"])
+                        await execute_tool(tool_data["tool"], session_id)
 
                     # Remove executed tools from pending list
-                    pending_tools[payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
-                    if not pending_tools[payload.turn]:
-                        pending_tools.pop(payload.turn)
+                    pending_tools[session_id][payload.turn] = [t for t in tools_for_turn if t["timing"] != "start"]
+                    if not pending_tools[session_id][payload.turn]:
+                        pending_tools[session_id].pop(payload.turn)
 
         asyncio.create_task(send_play_signal())
 
     return {"status": "ok", "devices_sent": sent_count, "turn": payload.turn}
 
-# WebSocket connections: speaker -> websocket
-ws_connections: Dict[str, WebSocket] = {}
 
-# Store tools with timing info, keyed by turn number
-pending_tools: Dict[int, List[Dict[str, Any]]] = {}
+@app.post("/api/scene/complete")
+async def notify_scene_complete(session_id: Optional[str] = Cookie(default=None)):
+    """Notify all connected clients that the scene has completed"""
+    if not session_id or session_id not in scene_managers:
+        return {"status": "error", "message": "Unknown session"}
 
-async def execute_tool(tool: Dict[str, Any]):
+    message = {"type": "scene_complete"}
+
+    session_connections = ws_connections.get(session_id, {})
+    if session_connections:
+        for device_name, ws in session_connections.items():
+            try:
+                await ws.send_text(json.dumps(message))
+                logger.info(f"🏁 Sent scene_complete to {device_name} (session: {session_id[:8]}...)")
+            except Exception as e:
+                logger.error(f"Failed to send scene_complete to {device_name}: {e}")
+
+    return {"status": "ok", "clients_notified": len(session_connections)}
+
+
+# WebSocket connections: session_id -> speaker -> websocket
+ws_connections: Dict[str, Dict[str, WebSocket]] = {}
+
+# Store tools with timing info: session_id -> turn_number -> list of tools
+pending_tools: Dict[str, Dict[int, List[Dict[str, Any]]]] = {}
+
+async def execute_tool(tool: Dict[str, Any], session_id: str):
     """Execute a tool command from Laura - routes to Claude's device for star manipulation"""
     action = tool.get("action")
     parameters = tool.get("parameters", {})
@@ -552,20 +727,22 @@ async def execute_tool(tool: Dict[str, Any]):
         "parameters": parameters
     }
 
+    session_connections = ws_connections.get(session_id, {})
     devices_sent = []
-    if "claude" in ws_connections:
-        await ws_connections["claude"].send_text(json.dumps(message))
+
+    if "claude" in session_connections:
+        await session_connections["claude"].send_text(json.dumps(message))
         devices_sent.append("claude_gameboy")
 
-    if "web_client" in ws_connections:
-        await ws_connections["web_client"].send_text(json.dumps(message))
+    if "web_client" in session_connections:
+        await session_connections["web_client"].send_text(json.dumps(message))
         devices_sent.append("web_client")
 
     if devices_sent:
         params_str = f" (params: {parameters})" if parameters else ""
-        logger.info(f"   ✅ Star manipulation '{action}'{params_str} → {', '.join(devices_sent)}")
+        logger.info(f"   ✅ Star manipulation '{action}'{params_str} → {', '.join(devices_sent)} (session: {session_id[:8]}...)")
     else:
-        logger.warning(f"   ❌ Star manipulation '{action}' FAILED - No devices connected")
+        logger.warning(f"   ❌ Star manipulation '{action}' FAILED - No devices connected (session: {session_id[:8]}...)")
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
@@ -573,6 +750,7 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     logger.info("WebSocket client connected")
     speaker = None
+    session_id = None
 
     try:
         while True:
@@ -582,41 +760,77 @@ async def websocket_endpoint(websocket: WebSocket):
 
             if message_type == "device_registration":
                 speaker = message.get("speaker")
+                provided_session_id = message.get("session_id")  # Client may provide session_id
+
+                # Allow registration without session_id (will register later when scene starts)
+                if not provided_session_id:
+                    logger.info(f"📱 Pre-registration from {speaker} (no session yet)")
+                    # Send acknowledgment without session_id
+                    await websocket.send_text(json.dumps({
+                        "type": "registration_confirmed",
+                        "speaker": speaker
+                    }))
+                    # Don't store in ws_connections yet - will register with session when scene starts
+                    continue
+
+                # Valid session_id provided
+                session_id = provided_session_id
+
                 if speaker:
-                    ws_connections[speaker] = websocket
-                    logger.info(f"📱 Device registered: {speaker}")
+                    # Create session connections dict if needed
+                    if session_id not in ws_connections:
+                        ws_connections[session_id] = {}
+
+                    ws_connections[session_id][speaker] = websocket
+                    logger.info(f"📱 Device registered: {speaker} (session: {session_id[:8]}...)")
+
+                    # Send confirmation
+                    await websocket.send_text(json.dumps({
+                        "type": "registration_confirmed",
+                        "speaker": speaker,
+                        "session_id": session_id
+                    }))
                 else:
                     logger.error("❌ Registration missing speaker")
 
             elif message_type == "playback_complete":
                 turn = message.get("turn")
-                logger.info(f"🔔 Playback complete from {speaker}: Turn {turn}")
+                logger.info(f"🔔 Playback complete from {speaker}: Turn {turn} (session: {session_id[:8] if session_id else 'unknown'}...)")
+
+                if not session_id or session_id not in scene_managers:
+                    logger.warning(f"Playback complete for unknown session: {session_id}")
+                    continue
 
                 # Execute any pending "end" timing tools for this turn
-                if turn in pending_tools:
-                    tools_for_turn = pending_tools[turn]
+                if session_id in pending_tools and turn in pending_tools[session_id]:
+                    tools_for_turn = pending_tools[session_id][turn]
                     end_tools = [t for t in tools_for_turn if t["timing"] == "end"]
 
                     if end_tools:
                         tool_names = [t['tool'].get('action') for t in end_tools]
                         logger.info(f"⭐ LAURA TURN {turn}: Using tools {tool_names} (end timing)")
                         for tool_data in end_tools:
-                            await execute_tool(tool_data["tool"])
+                            await execute_tool(tool_data["tool"], session_id)
 
                         # Remove executed tools from pending list
-                        pending_tools[turn] = [t for t in tools_for_turn if t["timing"] != "end"]
-                        if not pending_tools[turn]:
-                            pending_tools.pop(turn)
+                        pending_tools[session_id][turn] = [t for t in tools_for_turn if t["timing"] != "end"]
+                        if not pending_tools[session_id][turn]:
+                            pending_tools[session_id].pop(turn)
 
                 # Forward to orchestrator
-                if scene_manager.state == SceneState.ACTIVE and turn is not None:
-                    if scene_manager.orchestrator:
-                        asyncio.create_task(scene_manager.orchestrator.handle_playback_complete(turn))
+                manager = scene_managers[session_id]
+                if manager.state == SceneState.ACTIVE and turn is not None:
+                    if manager.orchestrator:
+                        asyncio.create_task(manager.orchestrator.handle_playback_complete(turn))
 
     except WebSocketDisconnect:
-        logger.info(f"📱 Device disconnected: {speaker}")
-        if speaker and speaker in ws_connections:
-            del ws_connections[speaker]
+        logger.info(f"📱 Device disconnected: {speaker} (session: {session_id[:8] if session_id else 'unknown'}...)")
+        if session_id and speaker and session_id in ws_connections:
+            if speaker in ws_connections[session_id]:
+                del ws_connections[session_id][speaker]
+            # Clean up empty session connection dicts
+            if not ws_connections[session_id]:
+                del ws_connections[session_id]
 
 if __name__ == "__main__":
     import os

@@ -158,3 +158,113 @@ Output as JSON:
             logger.error(f"🚨 FATAL: Director failed to create scene plan: {e}")
             raise Exception(f"Cannot start scene - Director initialization failed: {e}")
 
+    async def handle_scene_continuation(self,
+                                       old_topic: str,
+                                       new_topic: str,
+                                       unseen_conversation: List[Dict[str, str]],
+                                       participants: List[str],
+                                       next_speaker: str) -> Dict[str, Any]:
+        """
+        Guide scene transition when direction changes mid-scene
+
+        Analyzes conversation so far and provides explicit guidance for pivoting
+        to the new direction while maintaining character consistency.
+
+        Args:
+            old_topic: Original scene direction
+            new_topic: New scene direction from user
+            unseen_conversation: All conversation turns since last Director involvement
+            participants: List of character names
+            next_speaker: Who speaks next (for targeted guidance)
+
+        Returns:
+            {
+                "next_speaker_guidance": str,  # Explicit instruction for next speaker
+                "updated_objective": str        # New scene objective
+            }
+        """
+        from anthropic_adapter import AnthropicAdapter
+
+        if not self.api_key:
+            logger.error("🚨 Director has NO API KEY for scene continuation!")
+            raise ValueError("Director API key is missing")
+
+        adapter = AnthropicAdapter(api_key=self.api_key, model=self.model)
+
+        # Format conversation history for Director
+        conversation_text = "\n".join([
+            f"{msg.get('role', 'unknown').upper()}: {msg.get('content', '')}"
+            for msg in unseen_conversation
+        ])
+
+        # Director's transition prompt
+        transition_prompt = f"""You are a TV director managing a comedic scene between {' and '.join(participants)}.
+
+ORIGINAL DIRECTION: {old_topic}
+
+CONVERSATION SO FAR:
+{conversation_text}
+
+NEW DIRECTION FROM USER: {new_topic}
+
+Your job: Provide explicit guidance for {next_speaker} to pivot the conversation toward the new direction.
+
+Analyze the current tone and topic, then craft a ONE-SENTENCE instruction that:
+1. Acknowledges where the conversation is now
+2. Tells {next_speaker} specifically how to shift toward the new direction
+3. Maintains their character voice/personality
+
+Format your response as JSON:
+{{
+    "next_speaker_guidance": "Direct instruction to {next_speaker} (e.g., 'Pivot to Zelda games while maintaining your aristocratic tone. Make dad jokes about Link and Ganon.')",
+    "updated_objective": "One-sentence scene objective based on new direction"
+}}"""
+
+        try:
+            response = await adapter.generate_response(
+                messages=[{"role": "user", "content": transition_prompt}],
+                system_prompt="You are a director who outputs only valid JSON. Never wrap JSON in markdown code blocks. Return raw JSON only.",
+                max_tokens=512,
+                temperature=0.7
+            )
+
+            raw_content = response.get("content", "")
+            logger.info(f"🔄 Director transition response: {raw_content[:200]}...")
+
+            # Strip markdown code blocks if present
+            if raw_content.strip().startswith("```"):
+                raw_content = raw_content.strip()
+                if raw_content.startswith("```json"):
+                    raw_content = raw_content[7:]
+                elif raw_content.startswith("```"):
+                    raw_content = raw_content[3:]
+                if raw_content.endswith("```"):
+                    raw_content = raw_content[:-3]
+                raw_content = raw_content.strip()
+
+            # Parse JSON
+            try:
+                transition_plan = json.loads(raw_content if raw_content else "{}")
+            except json.JSONDecodeError as json_err:
+                logger.warning(f"⚠️ JSON parse error in transition: {json_err}")
+                logger.warning(f"⚠️ Using fallback transition plan")
+
+                # Fallback: Simple transition
+                transition_plan = {
+                    "next_speaker_guidance": f"Shift the conversation toward: {new_topic}",
+                    "updated_objective": new_topic
+                }
+
+            logger.info(f"🎬 Director guidance for {next_speaker}: {transition_plan.get('next_speaker_guidance')}")
+            logger.info(f"🎬 Updated objective: {transition_plan.get('updated_objective')}")
+
+            return transition_plan
+
+        except Exception as e:
+            logger.error(f"🚨 Director transition failed: {e}")
+            # Fallback: Basic transition without Director
+            return {
+                "next_speaker_guidance": f"Continue the conversation, but shift focus to: {new_topic}",
+                "updated_objective": new_topic
+            }
+

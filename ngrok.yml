@@ -1,0 +1,22 @@
+version: "2"
+authtoken: 33m8cxIWwChPEDwR8PmoG3ZYWNG_GQw7qYkFobfL9Xoqcjoy
+tunnels:
+  scene-server:
+    proto: http
+    addr: 7860
+    domain: twinpeakstownie-demo.ngrok.app
+    inspect: true
+
+  # Gameboy hub - uncomment when ready for hardware
+  #gameboy-hub:
+  #  proto: http
+  #  addr: 7861
+  #  domain: twinpeakstownie-hub.ngrok.app
+  #  inspect: true
+
+# Optional third tunnel if needed
+#  docs:
+#    proto: http
+#    addr: 8080
+#    domain: battlebots-docs.ngrok.app
+#    inspect: true

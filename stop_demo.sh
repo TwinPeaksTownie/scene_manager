@@ -1,31 +1,32 @@
 #!/bin/bash
+# Stop all BattleBots demo services
 
-# BattleBots AI Theater - Stop Script
-# Stops all running demo services
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
 
-echo "🛑 Stopping BattleBots AI Theater Demo..."
-echo ""
+echo -e "${YELLOW}🛑 Stopping BattleBots demo services...${NC}"
 
-cd "$(dirname "$0")"
-
-if [ -f .pids ]; then
-    while read pid; do
-        if ps -p $pid > /dev/null 2>&1; then
-            kill $pid
-            echo "✅ Stopped process $pid"
+if [ -f .demo_pids ]; then
+    PIDS=$(cat .demo_pids)
+    for PID in $PIDS; do
+        if ps -p $PID > /dev/null 2>&1; then
+            kill $PID 2>/dev/null && echo -e "${GREEN}✅ Stopped process $PID${NC}"
         fi
-    done < .pids
-    rm .pids
-    echo ""
-    echo "✨ All services stopped"
+    done
+    rm -f .demo_pids
 else
-    echo "⚠️  No PID file found, attempting to kill by port..."
-    lsof -ti:7860 | xargs kill -9 2>/dev/null && echo "✅ Killed process on port 7860"
-    lsof -ti:7861 | xargs kill -9 2>/dev/null && echo "✅ Killed process on port 7861"
-    lsof -ti:7862 | xargs kill -9 2>/dev/null && echo "✅ Killed process on port 7862"
-    lsof -ti:7863 | xargs kill -9 2>/dev/null && echo "✅ Killed process on port 7863"
-    echo ""
-    echo "✨ Ports cleared"
+    echo -e "${YELLOW}⚠️  No .demo_pids file found. Searching for processes...${NC}"
+    
+    # Kill scene_server.py
+    pkill -f "python.*scene_server.py" && echo -e "${GREEN}✅ Stopped scene_server${NC}"
+    
+    # Kill gameboy_hub.py
+    pkill -f "python.*gameboy_hub.py" && echo -e "${GREEN}✅ Stopped gameboy_hub${NC}"
+    
+    # Kill ngrok
+    pkill -f "ngrok.*start" && echo -e "${GREEN}✅ Stopped ngrok${NC}"
 fi
 
-echo ""
+echo -e "${GREEN}🎭 All services stopped${NC}"

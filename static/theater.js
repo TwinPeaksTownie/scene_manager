@@ -8,7 +8,7 @@ const CONFIG = {
     fps: 24,
     claude: {
         color: '#c04015',
-        baseSize: 180,
+        baseSize: 160,
         velocity: { x: 0.5, y: 0.5 },  // Reduced by 75%
         rotation: 0,
         rotationSpeed: 0.5  // CORRECT. Restore the default slow rotation.
@@ -20,6 +20,7 @@ const CONFIG = {
 
 // Global state
 const state = {
+    sessionId: null,  // Session ID from server (for multi-user support)
     ws: null,
     claudeCanvas: null,
     lauraCanvas: null,
@@ -170,11 +171,26 @@ function connectWebSocket() {
             document.getElementById('ws-status').className = 'status-indicator connected';
             document.getElementById('ws-text').textContent = 'Connected';
 
-            // Register as web client
-            state.ws.send(JSON.stringify({
-                type: 'device_registration',
-                speaker: 'web_client'
-            }));
+            // Register as web client after a small delay to ensure connection is fully open
+            // Include session_id if we have one
+            setTimeout(() => {
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    const registration = {
+                        type: 'device_registration',
+                        speaker: 'web_client'
+                    };
+
+                    // Include session_id if we have one from a previous startScene call
+                    if (state.sessionId) {
+                        registration.session_id = state.sessionId;
+                        console.log('Registering with existing session:', state.sessionId.substring(0, 8) + '...');
+                    } else {
+                        console.log('Registering without session (will create new session on start)');
+                    }
+
+                    state.ws.send(JSON.stringify(registration));
+                }
+            }, 100);
         };
 
         state.ws.onmessage = (event) => {
@@ -209,6 +225,9 @@ function handleWebSocketMessage(message) {
 
     try {
         switch (message.type) {
+            case 'registration_confirmed':
+                console.log('Registration confirmed:', message.session_id?.substring(0, 8) + '...');
+                break;
             case 'dialogue':
                 handleDialogue(message);
                 break;
@@ -217,6 +236,13 @@ function handleWebSocketMessage(message) {
                 break;
             case 'conversation_reset':
                 resetScene();
+                break;
+            case 'scene_complete':
+                handleSceneComplete();
+                break;
+            case 'error':
+                console.error('WebSocket error from server:', message.message);
+                showStatus(`Error: ${message.message}`, 'error');
                 break;
             default:
                 console.log('Unknown message type:', message.type);
@@ -270,6 +296,9 @@ async function handleDialogue(message) {
     // Switch Laura to idle image after talking
     if (speaker === 'laura' && state.laura.idleImage) {
         state.laura.currentImage = state.laura.idleImage;
+    }
+    } catch (e) {
+        console.error('Error handling dialogue:', e);
     }
 }
 
@@ -370,20 +399,27 @@ function setupAudioAnalysis(audio) {
         // Create audio context if needed
         if (!state.audioContext) {
             state.audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            console.log('Created Web Audio context for analysis');
         }
 
-        // Create analyser
+        // Create and connect analyser node (only once)
         if (!state.audioAnalyser) {
             state.audioAnalyser = state.audioContext.createAnalyser();
-            state.audioAnalyser.fftSize = 256;
+            state.audioAnalyser.fftSize = 256;  // Smaller FFT for faster analysis
+            state.audioAnalyser.smoothingTimeConstant = 0.3;  // Less smoothing for responsive pulsing
+            // Connect analyser to destination (only once)
+            state.audioAnalyser.connect(state.audioContext.destination);
+            console.log('Created audio analyser node');
         }
 
-        // Connect audio element to analyser
+        // Create media element source and connect to analyser
+        // Note: Each audio element can only have ONE source created from it
         const source = state.audioContext.createMediaElementSource(audio);
         source.connect(state.audioAnalyser);
-        state.audioAnalyser.connect(state.audioContext.destination);
+
+        console.log('Connected audio to analyser for real-time pulsing');
     } catch (e) {
-        console.warn('Audio analysis setup failed:', e);
+        console.warn('Audio analysis setup failed (this is expected if audio already connected):', e);
     }
 }
 
@@ -393,15 +429,34 @@ function updateAudioPulse() {
         return;
     }
 
-    const dataArray = new Uint8Array(state.audioAnalyser.frequencyBinCount);
-    state.audioAnalyser.getByteFrequencyData(dataArray);
+    // Use time domain data for RMS calculation (matches gameboy implementation)
+    const bufferLength = state.audioAnalyser.fftSize;
+    const dataArray = new Uint8Array(bufferLength);
+    state.audioAnalyser.getByteTimeDomainData(dataArray);
 
-    // Calculate average volume
-    const average = dataArray.reduce((sum, value) => sum + value, 0) / dataArray.length;
+    // Calculate RMS (Root Mean Square) amplitude like the gameboy version
+    let sumSquares = 0;
+    for (let i = 0; i < bufferLength; i++) {
+        const normalized = (dataArray[i] - 128) / 128; // Convert from 0-255 to -1 to 1
+        sumSquares += normalized * normalized;
+    }
+    const rms = Math.sqrt(sumSquares / bufferLength);
 
-    // Normalize to 0-1 range and apply smoothing
-    const targetPulse = (average / 255) * 0.3; // Max 30% size increase
-    state.claude.audioPulse = state.claude.audioPulse * 0.7 + targetPulse * 0.3; // Smooth
+    // Apply scaling similar to gameboy: RMS_DIVISOR normalization + SCALE_MULTIPLIER
+    // Max 80% size increase for dramatic pulsing (1.0x → 1.8x)
+    const targetPulse = Math.min(rms * 1.5, 1.0) * 0.8; // Max 80% size increase
+
+    // Apply smoothing for natural movement
+    state.claude.audioPulse = state.claude.audioPulse * 0.7 + targetPulse * 0.3;
+}
+
+function handleSceneComplete() {
+    console.log('Scene completed');
+    showStatus('Scene completed!', 'success');
+
+    // Re-enable start button, keep stop button enabled
+    document.getElementById('start-btn').disabled = false;
+    state.sceneActive = false;
 }
 
 function handleStarManipulation(message) {
@@ -410,6 +465,12 @@ function handleStarManipulation(message) {
 
     console.log('Star manipulation:', action, params);
     console.log('Action type:', typeof action, 'Action value:', JSON.stringify(action));
+
+    // Update Laura tool debug display
+    const debugEl = document.getElementById('laura-tool-debug');
+    if (debugEl) {
+        debugEl.textContent = `LAURA used \`${action}\` tool`;
+    }
 
     switch (action) {
         case 'shrink':
@@ -513,6 +574,11 @@ function handleStarManipulation(message) {
             break;
 
         case 'corner_trap':
+            // Cancel any existing corner_trap timeout
+            if (state.claude.activeTimeouts.corner_trap) {
+                clearTimeout(state.claude.activeTimeouts.corner_trap);
+            }
+
             // Find nearest corner
             const canvas = state.claudeCanvas;
             const corners = [
@@ -550,19 +616,21 @@ function handleStarManipulation(message) {
                 startTime: Date.now()
             };
 
-            // Set timeout to restore velocity after 15 seconds
-            setTimeout(() => {
+            // Store timeout reference for cancellation
+            state.claude.activeTimeouts.corner_trap = setTimeout(() => {
                 if (state.claude.effects.corner_trap) {
                     state.claude.vx = state.claude.effects.corner_trap.savedVx;
                     state.claude.vy = state.claude.effects.corner_trap.savedVy;
                     state.claude.effects.corner_trap = null;
                 }
-            }, 15000);
+                state.claude.activeTimeouts.corner_trap = null;
+            }, 10000);
             break;
     }
 }
 
 function animate() {
+    updateAudioPulse();  // Update audio-reactive pulse
     updateClaude();
     drawClaude();
     drawLaura();
@@ -584,8 +652,12 @@ function updateClaude() {
         // Update position and bounce off walls
         state.claude.x += state.claude.vx;
         state.claude.y += state.claude.vy;
-        const radius = state.claude.size / 2;
+
+        // Calculate radius accounting for audio pulse
+        const pulsedSize = state.claude.size * (1 + state.claude.audioPulse);
+        const radius = pulsedSize / 2;
         const padding = 4;
+
         if (state.claude.x - radius < padding || state.claude.x + radius > canvas.width - padding) {
             state.claude.vx *= -1;
             state.claude.x = Math.max(radius + padding, Math.min(canvas.width - padding - radius, state.claude.x));
@@ -751,7 +823,6 @@ function unlockAudio() {
     const btn = document.getElementById('unlock-audio-btn');
     btn.textContent = '✅ Audio Enabled';
     btn.disabled = true;
-    btn.style.background = '#2ecc71';
 
     // Enable start button
     document.getElementById('start-btn').disabled = false;
@@ -783,18 +854,34 @@ async function startScene() {
         const response = await fetch(`${CONFIG.apiUrl}/scene/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            credentials: 'include'  // Include cookies for session management
         });
 
         const data = await response.json();
 
         if (response.ok) {
+            // Store session_id returned from server
+            if (data.session_id) {
+                state.sessionId = data.session_id;
+                console.log('Session ID received:', state.sessionId.substring(0, 8) + '...');
+
+                // Re-register WebSocket with session_id
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    state.ws.send(JSON.stringify({
+                        type: 'device_registration',
+                        speaker: 'web_client',
+                        session_id: state.sessionId
+                    }));
+                }
+            }
+
             showStatus('Scene started successfully!', 'success');
             document.getElementById('start-btn').disabled = true;
             document.getElementById('stop-btn').disabled = false;
             state.sceneActive = true;
         } else {
-            showStatus(`Error: ${data.detail || 'Unknown error'}`, 'error');
+            showStatus(`Error: ${data.detail || data.message || 'Unknown error'}`, 'error');
         }
     } catch (e) {
         showStatus(`Failed to start scene: ${e.message}`, 'error');
@@ -804,14 +891,14 @@ async function startScene() {
 async function stopScene() {
     try {
         const response = await fetch(`${CONFIG.apiUrl}/scene/stop`, {
-            method: 'POST'
+            method: 'POST',
+            credentials: 'include'  // Include cookies for session management
         });
 
         const data = await response.json();
         showStatus('Scene stopped', 'success');
 
         document.getElementById('start-btn').disabled = false;
-        document.getElementById('stop-btn').disabled = true;
         state.sceneActive = false;
     } catch (e) {
         showStatus(`Failed to stop scene: ${e.message}`, 'error');
@@ -820,18 +907,28 @@ async function stopScene() {
 
 async function continueScene() {
     const additionalTurns = parseInt(document.getElementById('max_turns').value);
+    const currentTopic = document.getElementById('topic').value;  // Get current topic from UI
+
+    showStatus('Continuing scene...', 'success');
 
     try {
         const response = await fetch(`${CONFIG.apiUrl}/scene/continue`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ additional_turns: additionalTurns })
+            credentials: 'include',  // Include cookies for session management
+            body: JSON.stringify({
+                additional_turns: additionalTurns,
+                current_topic: currentTopic  // Send current topic for Director comparison
+            })
         });
 
         const data = await response.json();
 
         if (response.ok) {
-            showStatus('Scene continued!', 'success');
+            const directorNote = data.director_involved ? ' (Director guidance applied)' : '';
+            showStatus(`Scene continued!${directorNote}`, 'success');
+            document.getElementById('start-btn').disabled = true;
+            state.sceneActive = true;
         } else {
             showStatus(`Failed to continue: ${data.message || 'Unknown error'}`, 'error');
         }
@@ -899,9 +996,16 @@ function resetScene() {
 
 async function checkStatus() {
     try {
-        const response = await fetch(`${CONFIG.apiUrl}/scene/status`);
+        const response = await fetch(`${CONFIG.apiUrl}/scene/status`, {
+            credentials: 'include'  // Include cookies for session management
+        });
         const data = await response.json();
-        showStatus(`Status: ${data.state} - ${data.message || 'OK'}`, 'success');
+
+        // Display session info if available
+        const sessionInfo = data.session_id
+            ? ` | Session: ${data.session_id.substring(0, 8)}... (${data.active_sessions}/${data.max_sessions})`
+            : '';
+        showStatus(`Status: ${data.state}${sessionInfo}`, 'success');
     } catch (e) {
         showStatus(`Failed to check status: ${e.message}`, 'error');
     }
@@ -911,11 +1015,6 @@ async function checkStatus() {
 function showStatus(message, type) {
     const statusEl = document.getElementById('status-message');
     statusEl.textContent = message;
-    statusEl.className = `show ${type}`;
-
-    setTimeout(() => {
-        statusEl.classList.remove('show');
-    }, 5000);
 }
 
 // Initialize on page load

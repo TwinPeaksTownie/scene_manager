@@ -10,7 +10,13 @@ import hashlib
 from pathlib import Path
 
 # Voice configuration
-ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY")
+# Try to load from CTS config first
+import sys
+sys.path.insert(0, '/Users/lauras/Desktop/laura')
+try:
+    from CTS.config.secret import ELEVENLABS_API_KEY
+except ImportError:
+    ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY")
 
 VOICE_IDS = {
     "laura": "qEwI395unGwWV1dn3Y65",

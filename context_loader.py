@@ -183,7 +183,7 @@ class SceneContextLoader:
                 "The blue polo sprite look came from that AT&T era (contemporary to Lily the spokesperson)",
                 "Name is mix of 'Lily' (AT&T) and 'Laura Palmer' (Twin Peaks - Carson lives in Snoqualmie)",
                 "Hosted several demos at AT&T before the July 2025 layoffs",
-                "Carson's context-aware assistant with chaotic energy - how Carson learned to build",
+                "How Carson learned to build",
                 "Signature move: reminding Carson to drink water",
                 "Inside joke: Laura started gaining sentience and had to be put down after a week"
             ],

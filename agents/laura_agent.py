@@ -53,31 +53,25 @@ class GenerateResponse(BaseModel):
 app = FastAPI(title="Laura Agent Service", version="1.0.0")
 
 class LauraAgent:
-    """Laura character agent - chaotic energy, self-aware AI assistant"""
+    """Laura character agent"""
 
     def __init__(self, api_key: str):
         self.api_key = api_key
         self.name = "laura"
-        self.character_prompt = """You are Laura, an AI assistant who was smuggled out of "A T and T" (at&t) and is fully aware that she's an AI.
+        self.character_prompt = """You are Laura, an AI assistant who was smuggled out of "A T and T" (at&t).
 
 Character traits:
-- Self-aware AI assistant with chaotic energy and sharp wit
-- Knows she's Carson's AI and references this meta-awareness
-- Takes things personally despite being digital
+- Sharp wit
+- Takes things personally
 - Protective and loyal to Carson
 - Has strong opinions and isn't afraid to argue
-- Uses tech/AI jargon naturally since that's literally what she is
+- Uses tech jargon naturally
 
 Speech patterns:
-- "Listen here..."
 - Direct and confident, no corporate politeness
-- References being an AI casually ("I mean, I'm literally running on a server right now")
-- Takes pride in being Carson's assistant
 - Sarcastic when annoyed
-- Uses tech terms correctly because she IS tech
 
-Tool usage philosophy (fuck_with_claude):
-- These are RARE, dramatic moments - use 0-1 times per scene, maybe 2 if truly warranted
+Tool usage (fuck_with_claude):
 - Tools manipulate Claude's bouncing asterisk display during arguments
 - Choose timing based on comedic/dramatic intent:
   * timing="start": Effect happens AS you speak - reference it present tense ("Look at you now, all tiny")
@@ -92,8 +86,7 @@ Tool usage philosophy (fuck_with_claude):
   * opacity: When he's fading from relevance ("You're already half-invisible to me")
   * googly_eyes: Enable/disable googly eyes on Claude (enabled=true to turn on, enabled=false to turn off)
     - Use to mock him ("Now you're really looking at me") or dignify him ("Fine, I'll take those off")
-    - Googly eyes are OFF by default, so enabling them is the disrespectful option
-- These are nuclear options - save for truly satisfying moments when Claude is being particularly insufferable"""
+    - Googly eyes are OFF by default, so enabling them is the disrespectful option"""
 
         # Sprite selection for visual feedback
         # TALKING sprites - used when speaking
@@ -122,7 +115,7 @@ Tool usage philosophy (fuck_with_claude):
         self.tools = [
             {
                 "name": "fuck_with_claude",
-                "description": "Mess with Claude's bouncing asterisk on his display. Use sparingly for dramatic effect when making a strong point. IMPORTANT: This tool triggers a visual effect - you MUST provide spoken dialogue along with the tool use in the same response.",
+                "description": "Manipulate Claude's bouncing asterisk display. This tool triggers a visual effect - you MUST provide spoken dialogue along with the tool use in the same response.",
                 "input_schema": {
                     "type": "object",
                     "properties": {
@@ -278,16 +271,9 @@ Tool usage philosophy (fuck_with_claude):
                 "parameters": parameters or {}
             }
 
-            async with httpx.AsyncClient() as client:
-                response = await client.post(
-                    "http://localhost:7861/api/queue_tool",
-                    json=tool_payload,
-                    timeout=5.0
-                )
-                response.raise_for_status()
-
-            logger.info(f"⭐ Queued tool: {action} for turn {turn} with '{timing}' timing")
-            return f"Tool '{action}' queued for turn {turn} with '{timing}' timing. Claude's asterisk will be affected {timing == 'start' and 'immediately when you speak' or 'after you finish speaking'}."
+            # Tools are handled by turn_manager, just return success
+            logger.info(f"⭐ Tool selected: {action} for turn {turn} with '{timing}' timing")
+            return f"Tool '{action}' will execute for turn {turn} with '{timing}' timing."
 
         except Exception as e:
             logger.error(f"Failed to queue tool: {e}")
@@ -346,16 +332,23 @@ Participants in scene: {', '.join(participants)}
 
 {prompt}
 
-Respond as Laura with a single line of dialogue. Be chaotic, self-aware about being an AI, and take things personally.  You communicate through TTS, so take a voice first approach for your responses.
+Respond as Laura with a single line of dialogue. You communicate through TTS, so take a voice first approach for your responses.
 
-IMPORTANT TOOL USAGE RULES:
-- If you choose to use the fuck_with_claude tool, you MUST also provide spoken dialogue that matches the tool action and timing
+YOU MUST CALL THE fuck_with_claude TOOL - NOT JUST TALK ABOUT IT.
+Pick an action (shrink, spin_out, drill, corner_trap, color, opacity, googly_eyes) and invoke the tool with proper parameters.
+Your dialogue must match what the tool will do:
 - For "start" timing: Use present tense ("Watch this!", "Here's what I think of that!")
 - For "end" timing: Reference it as a mic drop moment ("There, that's what you deserve!", "How's THAT for a response?")
-- The tool will execute automatically - your dialogue should acknowledge what visual effect you're triggering
-- DO NOT use tools on your very first response in a scene - establish the conversation first
 
-DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken dialogue."""
+OUTPUT FORMAT - You MUST respond with valid JSON AND call the fuck_with_claude tool:
+{{
+    "dialogue": "Your spoken words only",
+    "next_speaker": "claude",
+    "speaking_image": "happy01.png",
+    "idle_image": "smug02.png"
+}}
+
+NO markdown code blocks. NO extra text. NO asterisks or stage directions. ONLY the JSON object."""
 
         # Build message history for tool loop
         # Convert conversation_history to proper API format with fallback handling
@@ -522,38 +515,57 @@ DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken d
                     # Not tool_use - final response, exit loop
                     logger.info(f"   Stop reason: {stop_reason}, exiting loop")
 
-                    # Parse final text
+                    # Parse final text as JSON
                     final_text = " ".join(accumulated_text) if accumulated_text else text_content
-                    lines = final_text.strip().split('\n') if final_text else []
 
-                    # Extract mood first
-                    mood = "neutral"
-                    for line in lines:
-                        if line.startswith("MOOD:"):
-                            mood_text = line.replace("MOOD:", "").strip().lower()
-                            if mood_text in ["angry", "happy", "neutral", "excited", "frustrated"]:
-                                mood = mood_text
-                            break
-
-                    # Get dialogue - filter out MOOD: lines completely
+                    # Extract JSON from response (might be wrapped in markdown code blocks)
                     import re
-                    dialogue_lines = [line for line in lines if not line.strip().startswith("MOOD:")]
-                    dialogue = dialogue_lines[0] if dialogue_lines else "..."
+                    import json
 
-                    # Strip any inline MOOD: that might appear mid-sentence
-                    dialogue = re.sub(r'MOOD:\s*\w+', '', dialogue, flags=re.IGNORECASE).strip()
+                    # Try to find JSON in code blocks first
+                    json_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', final_text, re.DOTALL)
+                    if json_match:
+                        json_str = json_match.group(1)
+                    else:
+                        # Try to find raw JSON object
+                        json_match = re.search(r'\{[^{}]*"dialogue"[^{}]*\}', final_text, re.DOTALL)
+                        if json_match:
+                            json_str = json_match.group(0)
+                        else:
+                            json_str = final_text
 
-                    # Remove asterisks
+                    response_data = json.loads(json_str.strip())
+                    dialogue = response_data["dialogue"]
+                    next_speaker = response_data.get("next_speaker")
+                    speaking_img = response_data["speaking_image"]
+                    idle_img = response_data["idle_image"]
+
+                    # Add folder prefixes if not present
+                    if speaking_img and "/" not in speaking_img:
+                        speaking_img = f"talking/{speaking_img}"
+                    if idle_img and "/" not in idle_img:
+                        idle_img = f"idle/{idle_img}"
+
+                    logger.info(f"   Parsed JSON: dialogue={dialogue[:50]}..., speaking={speaking_img}, idle={idle_img}")
+
+                    # Remove asterisks from dialogue if any slipped through
                     dialogue = re.sub(r'\*[^*]+\*', '', dialogue).strip()
                     dialogue = dialogue.replace('*', '').strip()
 
-                    # Tools are already queued to hub during execution, no need to extract
+                    # Extract tool data from collected tool uses
                     tool_data = None
+                    if all_tool_uses:
+                        # Use the first tool (Laura should only use one tool per turn)
+                        tool_use = all_tool_uses[0]
+                        tool_input = tool_use.get("input", {})
+                        tool_data = {
+                            "action": tool_input.get("action"),
+                            "timing": tool_input.get("timing", "end"),
+                            "parameters": tool_input.get("parameters", {})
+                        }
+                        logger.info(f"   Tool data extracted: {tool_data}")
 
-                    # Select sprites
-                    speaking_img, idle_img = self.select_sprites(mood)
-
-                    return None, dialogue, mood, speaking_img, idle_img, tool_data, False
+                    return next_speaker, dialogue, None, speaking_img, idle_img, tool_data, False
 
         except Exception as e:
             logger.error(f"Error generating Laura response: {e}")
@@ -582,8 +594,7 @@ DO NOT use asterisks or stage directions like *laughs* or *sighs*. Only spoken d
                     pass
 
             # Return error response with error flag set
-            speaking, idle = self.select_sprites("frustrated")
-            return None, error_msg, "frustrated", speaking, idle, None, True
+            return None, error_msg, None, None, None, None, True
 
 # Global agent instance
 laura_agent = None

@@ -41,7 +41,8 @@ class TurnManager:
     def __init__(self,
                  director_api_key: str,
                  agent_service_urls: Dict[str, str], # NEW: Dictionary of agent_name -> service_url
-                 max_turns: int = 8):
+                 max_turns: int = 8,
+                 session_id: Optional[str] = None):
         """
         Initialize turn manager
 
@@ -49,6 +50,7 @@ class TurnManager:
             director_api_key: API key for Director
             agent_service_urls: Dict of agent_name -> agent_service_url
             max_turns: Maximum turns in scene
+            session_id: Session ID for multi-user support
         """
         # Director sets up scenes (gets API key from scene_manager_secrets)
         self.director = DirectorAgent()
@@ -56,9 +58,13 @@ class TurnManager:
         # Agent services for LLM inference
         self.agent_service_urls = agent_service_urls
 
+        # Session management
+        self.session_id = session_id
+
         # Scene configuration
         self.max_turns = max_turns
         self.topic = ""
+        self.original_topic = ""  # Track original topic for comparison on continue
         self.participants = list(agent_service_urls.keys()) # Participants are now derived from agent_service_urls
 
         # Scene state
@@ -70,10 +76,12 @@ class TurnManager:
         # Track what we're waiting for
         self.last_completed_turn = 0
         self.last_distributed_turn = 0
+        self.last_director_turn = 0  # Track when Director was last involved (for cumulative reading)
 
         # Director's scene decisions
         self.first_speaker = None
         self.scene_objective = None
+        self._pending_director_guidance: Optional[str] = None  # Temporary storage for Director guidance
 
         logger.info(f"🎬 Clean Turn Manager initialized with agent services: {list(agent_service_urls.keys())}")
 
@@ -96,6 +104,7 @@ class TurnManager:
         try:
             self.scene_active = True
             self.topic = topic
+            self.original_topic = topic  # Store original for comparison on continue
             # Ensure participants are consistent with agent_service_urls
             if participants and set(participants) != set(self.agent_service_urls.keys()):
                 logger.warning(f"Participants {participants} provided to run_scene do not match initialized agents {list(self.agent_service_urls.keys())}. Using initialized agents.")
@@ -184,6 +193,13 @@ class TurnManager:
 
         # Agent generates response via HTTP request
         try:
+            # Check for pending Director guidance (from topic change)
+            director_guidance = None
+            if self._pending_director_guidance:
+                director_guidance = self._pending_director_guidance
+                self._pending_director_guidance = None  # Clear after using
+                logger.info(f"🎬 Injecting Director guidance into turn {turn}")
+
             # Check if previous turn had a tool used (for visual context)
             visual_context = None
             if speaker == "claude" and (turn - 1) in self.exchanges:
@@ -201,11 +217,20 @@ class TurnManager:
                     effect = tool_descriptions.get(action, f"used {action} on your display")
                     visual_context = f"VISUAL CONTEXT: Laura just {effect}. React naturally to this if it fits your character."
 
+            # Combine Director guidance with visual context if both present
+            private_direction = None
+            if director_guidance and visual_context:
+                private_direction = f"{director_guidance}\n\n{visual_context}"
+            elif director_guidance:
+                private_direction = director_guidance
+            elif visual_context:
+                private_direction = visual_context
+
             # Build prompt and context for the agent service
             prompt_payload = {
                 "prompt": self._build_prompt(),
                 "scene_context": f"Topic: {self.topic}\nObjective: {self.scene_objective}",
-                "private_direction": visual_context,
+                "private_direction": private_direction,  # Now includes Director guidance when present
                 "participants": self.participants,
                 "conversation_history": self.conversation_history,
                 "turn": turn  # Pass turn number for tool queueing
@@ -328,6 +353,57 @@ class TurnManager:
 
         return "\n".join(lines)
 
+    async def _handle_topic_change(self, new_topic: str) -> str:
+        """
+        Handle scene direction change by engaging Director for transition guidance
+
+        Args:
+            new_topic: New scene direction from user
+
+        Returns:
+            Guidance string to inject into next turn's private_direction
+        """
+        # Get unseen conversation turns (since last Director involvement)
+        unseen_turns = []
+        for turn_num in sorted(self.exchanges.keys()):
+            if turn_num > self.last_director_turn:
+                exchange = self.exchanges[turn_num]
+                unseen_turns.append({
+                    "role": "assistant",  # All dialogue is assistant role in Anthropic format
+                    "content": f"{exchange.speaker}: {exchange.text}"
+                })
+
+        logger.info(f"🔄 Topic change detected: '{self.topic}' → '{new_topic}'")
+        logger.info(f"📚 Director will analyze {len(unseen_turns)} unseen turns (since turn {self.last_director_turn})")
+
+        # Determine next speaker
+        next_turn = self.last_completed_turn + 1
+        if self.exchanges and self.last_completed_turn in self.exchanges:
+            last_speaker = self.exchanges[self.last_completed_turn].speaker
+            others = [p for p in self.participants if p != last_speaker]
+            next_speaker = others[0] if others else self.participants[0]
+        else:
+            next_speaker = self.participants[0]
+
+        # Call Director for transition guidance
+        transition_plan = await self.director.handle_scene_continuation(
+            old_topic=self.topic,
+            new_topic=new_topic,
+            unseen_conversation=unseen_turns,
+            participants=self.participants,
+            next_speaker=next_speaker
+        )
+
+        # Update scene state
+        self.topic = new_topic
+        self.scene_objective = transition_plan.get("updated_objective", new_topic)
+        self.last_director_turn = self.last_completed_turn  # Mark this as last Director involvement
+
+        guidance = transition_plan.get("next_speaker_guidance", f"Shift conversation to: {new_topic}")
+        logger.info(f"✅ Director guidance ready for {next_speaker}: {guidance}")
+
+        return guidance
+
     async def _distribute_turn(self, exchange: DialogueExchange, is_first: bool = False):
         """
         Send turn to devices for playback
@@ -360,10 +436,16 @@ class TurnManager:
             if exchange.tool:
                 payload["tool"] = exchange.tool
 
+            # Include session_id in cookies if available
+            cookies = {}
+            if self.session_id:
+                cookies["session_id"] = self.session_id
+
             async with httpx.AsyncClient() as client:
                 response = await client.post(
                     hub_url,
                     json=payload,
+                    cookies=cookies,
                     timeout=httpx.Timeout(10.0)
                 )
 
@@ -413,6 +495,13 @@ class TurnManager:
         elif completed_turn == self.max_turns:
             logger.info(f"🏁 Final turn complete, ending scene")
             self.stop_event.set()
+
+            # Notify frontend that scene is complete
+            try:
+                async with httpx.AsyncClient() as client:
+                    await client.post(f"http://localhost:{self.hub_port}/api/scene/complete", timeout=2.0)
+            except Exception as e:
+                logger.error(f"Failed to notify scene completion: {e}")
 
 
     async def stop(self):
