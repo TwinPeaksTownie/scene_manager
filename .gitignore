@@ -14,4 +14,5 @@ scene_context/
 *.mp3
 static/audio/
 archive_test_files/
+archive/
 *_backup_*/
